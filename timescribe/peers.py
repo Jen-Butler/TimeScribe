@@ -66,6 +66,11 @@ def new_code() -> dict:
     return {"code": code, "expires_in": PAIR_TTL_S}
 
 
+def cancel_pending() -> None:
+    with _lock:
+        _pending.clear()
+
+
 def redeem_code(code: str, name: str) -> Optional[dict]:
     """Exchange a one-time code for a key. Returns {token, id, name} or None."""
     code = (code or "").strip().upper().replace("-", "").replace(" ", "")
@@ -151,6 +156,9 @@ def link(address: str, code: str) -> dict:
     except httpx.HTTPError as exc:
         raise RuntimeError(f"Could not reach {host}:{port}. Check that TimeScribe is running there, "
                            f"sharing is on, and Windows Firewall allows the port. ({type(exc).__name__})")
+    if r.status_code == 429:
+        raise RuntimeError("Too many wrong codes were tried on that computer. Wait 15 minutes, "
+                           "then get a new code there.")
     if r.status_code == 403:
         raise RuntimeError("That computer is not sharing its activity. Turn on sharing there first.")
     if r.status_code != 200:

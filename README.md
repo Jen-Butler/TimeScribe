@@ -302,6 +302,7 @@ timescribe/
   aicost.py         usage ledger and estimated credit balance
   screenshots.py    local screenshot recorder + retention
   mobile.py         LAN listeners, device pairing, local CA for HTTPS
+  netguard.py       Host/Origin request checks, pairing attempt limits
   peers.py          linked computers: link codes, keys, reading another PC
   sources.py        activity merged across this PC and linked computers
   scheduler.py      periodic digests, end-of-day drafts + toast, cache warming
@@ -334,6 +335,14 @@ folder exclusion while developing. Code-sign before distributing broadly.
 
 - The dashboard binds to `127.0.0.1` only. Nothing listens on the network
   unless you turn on phone access.
+- Every request is checked to be meant for this app: the `Host` header must
+  name this PC, and browser requests to the API must come from TimeScribe's
+  own pages. This blocks other web sites (and DNS-rebinding tricks) from
+  driving the local API through your browser. Refusals are logged as
+  `[guard] refused ...`.
+- Wrong pairing or link codes are limited: 5 from one address blocks that
+  address for 15 minutes; 25 overall pauses pairing for 10 minutes and
+  cancels outstanding codes.
 - With phone access on, two extra listeners accept connections from private
   network addresses only. A request must carry a paired device's key and may
   only reach the review endpoints; settings, secrets, logs, updates, and

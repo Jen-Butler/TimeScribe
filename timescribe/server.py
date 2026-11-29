@@ -59,6 +59,7 @@ def index():
 
 from timescribe import mobile as _mobile
 from timescribe import peers as _peers
+from timescribe import netguard as _guard
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response as _Resp
 
@@ -85,9 +86,16 @@ async def _log_api_errors(request: Request, call_next):
 @app.middleware("http")
 async def _mobile_gate(request: Request, call_next):
     host = request.client.host if request.client else ""
+    path = request.url.path
+    # Was this request really meant for this app? (DNS rebinding / other web
+    # sites driving the API through the user's browser.)
+    why = _guard.check(request.method, path, request.headers, _mobile.is_loopback(host))
+    if why:
+        print(f"[guard] refused {request.method} {path} from {host}: {why} "
+              f"(host={request.headers.get('host', '')!r} origin={request.headers.get('origin')!r})")
+        return _Resp("Request refused", status_code=403)
     if _mobile.is_loopback(host):
         return await call_next(request)
-    path = request.url.path
     # A linked computer reading this PC's activity (read-only, its own key).
     if path.startswith("/api/peer/"):
         if not _peers.sharing_enabled() or not _mobile.is_private(host):
@@ -137,9 +145,15 @@ def mobile_pair(code: str = "", request: Request = None):
         if key in ua:
             name = key
             break
+    ip = request.client.host if (request and request.client) else ""
+    if not _guard.pair_allowed(ip):
+        return HTMLResponse(_mobile_page("badcode"), status_code=429)
     token = _mobile.redeem_pairing_code(code, name)
     if not token:
+        if _guard.pair_failed(ip):
+            _mobile.cancel_pending(); _peers.cancel_pending()
         return HTMLResponse(_mobile_page("badcode"), status_code=400)
+    _guard.pair_succeeded(ip)
     dest = "/m/setup" if (_mobile.https_enabled() and request and request.url.scheme == "http") else "/m"
     resp = RedirectResponse(url=dest, status_code=303)
     # No Secure flag on purpose: the cookie is set over HTTP during pairing and
@@ -264,12 +278,18 @@ class _PeerSharing(BaseModel):
 
 
 @app.post("/api/peer/pair")
-def peer_pair(body: _PeerPair):
+def peer_pair(body: _PeerPair, request: Request):
     """Another TimeScribe PC exchanges a one-time code for a read-only key."""
     import socket
+    ip = request.client.host if request.client else ""
+    if not _guard.pair_allowed(ip):
+        raise HTTPException(429, "Too many wrong codes; try again later")
     r = _peers.redeem_code(body.code, body.name or "Computer")
     if r is None:
+        if _guard.pair_failed(ip):
+            _mobile.cancel_pending(); _peers.cancel_pending()
         raise HTTPException(400, "Unknown or expired code")
+    _guard.pair_succeeded(ip)
     return {**r, "hostname": socket.gethostname()}
 
 

@@ -140,6 +140,12 @@ def _qr_svg(text: str) -> str:
         return ""
 
 
+def cancel_pending() -> None:
+    """Drop every outstanding pairing code (too many wrong guesses)."""
+    with _lock:
+        _pending.clear()
+
+
 def redeem_pairing_code(code: str, device_name: str) -> Optional[str]:
     """Consume a pairing code; returns the new device token (plaintext, to
     be set as the cookie) or None if the code is unknown/expired."""
