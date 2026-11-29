@@ -295,6 +295,20 @@ def _hosts(p: dict) -> list:
     return [h for h in out if h]
 
 
+def _remember_host(pid: str, host: str) -> None:
+    """The stored address stopped answering but the PC's name did (its IP
+    changed): try the name first from now on."""
+    try:
+        cfg = appconfig.load()
+        for x in cfg.get("linked_computers") or []:
+            if x.get("id") == pid and x.get("host") != host:
+                print(f"[peers] {x.get('name')} moved: {x.get('host')} no longer answers, using {host}")
+                x["host"] = host
+                appconfig.save(cfg)
+    except Exception as exc:
+        print(f"[peers] could not remember new address: {exc}")
+
+
 def request(p: dict, path: str, params: Optional[dict] = None, timeout: float = 20.0,
             raw: bool = False):
     """GET from a linked computer. Returns parsed JSON (or the httpx response
@@ -330,6 +344,8 @@ def request(p: dict, path: str, params: Optional[dict] = None, timeout: float = 
             continue
         if r.status_code == 200:
             _status[pid] = {"online": True, "error": "", "at": time.time()}
+            if host != p.get("host"):
+                _remember_host(pid, host)
             return r if raw else r.json()
         err = {401: "this PC's link was revoked there; link it again",
                403: "sharing is turned off on that computer"}.get(r.status_code, f"error {r.status_code}")
