@@ -385,13 +385,14 @@ def stop_listener() -> None:
 def apply(fastapi_app) -> None:
     """Reconcile the listeners with the current settings (called at startup
     and after Settings are saved)."""
-    if not enabled():
+    from timescribe import peers
+    if not (enabled() or peers.sharing_enabled()):
         stop_listener()
         return
     if listening() and _server.config.port != port():
         stop_listener()
     start_listener(fastapi_app)
-    if https_enabled():
+    if enabled() and https_enabled():
         if https_listening() and _https_server.config.port != https_port():
             _stop(_https_server, _https_thread)
         start_https_listener(fastapi_app)

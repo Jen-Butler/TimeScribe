@@ -499,11 +499,11 @@
       let h = svg;
       h += `<h4>App focus${all.length-apps.length ? ` <span style="text-transform:none">(${all.length-apps.length} brief hidden)</span>` : ''}</h4>`;
       h += apps.length ? apps.map(w => { const p = prof(w.app, w.title); const tag = `<i class="tag" style="background:${tlColor(p || w.app || '')}"></i>`;
-          return `<div class="act"><span class="tm">${fmtClk(Math.max(s,w.start))}</span><span class="dur">${Math.round(w.secs/60)}m</span><span class="ttl">${tag}<b style="color:var(--text)">${esc(p ? 'Edge · '+p : w.app)}</b> ${esc(clean(w.app,w.title))}</span></div>`; }).join('')
+          return `<div class="act"><span class="tm">${fmtClk(Math.max(s,w.start))}</span><span class="dur">${Math.round(w.secs/60)}m</span><span class="ttl">${tag}<b style="color:var(--text)">${esc(p ? 'Edge · '+p : w.app)}</b>${w.computer ? ' <span style="color:var(--muted)">@'+esc(w.computer)+'</span>' : ''} ${esc(clean(w.app,w.title))}</span></div>`; }).join('')
         : '<div class="meta">No app-focus events in this window.</div>';
       h += `<h4>Browser (${vis.length})</h4>`;
       h += vis.length ? vis.map(v => { const tag = `<i class="tag" style="background:${tlColor(v.profile || '')}"></i>`; const link = v.url && /^https?:/i.test(v.url);
-          return `<div class="act"><span class="tm">${esc(v.clock)}</span><span class="ttl">${tag}<b style="color:var(--text)">[${esc(v.profile)}]</b> ${link ? `<a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.domain)} — ${esc(v.title)} ↗</a>` : esc(v.domain)+' — '+esc(v.title)}</span></div>`; }).join('')
+          return `<div class="act"><span class="tm">${esc(v.clock)}</span><span class="ttl">${tag}<b style="color:var(--text)">[${esc(v.profile)}]</b>${v.computer ? ' <span style="color:var(--muted)">@'+esc(v.computer)+'</span>' : ''} ${link ? `<a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.domain)} — ${esc(v.title)} ↗</a>` : esc(v.domain)+' — '+esc(v.title)}</span></div>`; }).join('')
         : '<div class="meta">No browser visits in this window.</div>';
       if (afk.length) h += `<h4>Away</h4>` + afk.map(a => `<div class="act"><span class="tm">${fmtClk(a.start)}</span><span class="ttl">AFK ${a.minutes} min (until ${fmtClk(a.end)})</span></div>`).join('');
       h += `<h4>Screenshots (${shots.length})</h4>`;

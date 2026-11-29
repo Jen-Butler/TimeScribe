@@ -166,6 +166,28 @@ logs, updates, and screenshot deletion are not reachable from the phone.
 
 Phone access is LAN-only by design. Do not port-forward it to the internet.
 
+## Linked computers
+
+Work on two PCs? Install TimeScribe on both and link them, and one PC builds
+a single day from both: app focus, browser history, away time and screenshots
+from the other computer are merged into its activity view, digest and drafts.
+You are only "away" while away from every linked computer.
+
+1. On the PC whose activity you want to bring in: **Settings › Mobile ›
+   Linked computers** → tick *Share this PC's activity* → **Get a link code**.
+   Allow the port through Windows Firewall if prompted (default 8771).
+2. On the PC you review and post from: enter the address and code it shows
+   and click **Link**.
+
+Both PCs need TimeScribe running on the same network when the day is built
+or viewed. Each PC keeps its own history, so if the other one was off when a
+digest ran, use **Purge & run digest** once it is back on. Sharing is
+read-only and limited to raw activity: a linked computer cannot see drafts,
+settings or credentials, and cannot post. Drafts and Halo posting stay on the
+PC you review from; the sharing PC needs no Halo sign-in or AI key. To
+review from the second PC, open the first PC's page in a browser there the
+same way a phone does. Linking can be done in both directions.
+
 ## Screenshots (optional)
 
 **Settings › Screenshots** turns on a local recorder: a capture when you
@@ -280,6 +302,8 @@ timescribe/
   aicost.py         usage ledger and estimated credit balance
   screenshots.py    local screenshot recorder + retention
   mobile.py         LAN listeners, device pairing, local CA for HTTPS
+  peers.py          linked computers: link codes, keys, reading another PC
+  sources.py        activity merged across this PC and linked computers
   scheduler.py      periodic digests, end-of-day drafts + toast, cache warming
   mcp_server.py     read-only MCP server (FastMCP, stdio)
   psa/
@@ -316,6 +340,9 @@ folder exclusion while developing. Code-sign before distributing broadly.
   screenshot deletion are refused. Only a hash of each device key is stored.
   The HTTPS certificate comes from a local certificate authority whose private
   key never leaves the PC. Pairing itself happens over plain HTTP on your LAN.
+- Linked computers use the same listener with a separate per-computer key
+  that can only read raw activity and screenshots. That traffic is plain HTTP
+  on your LAN, so only link computers on a network you trust.
 - Browser sign-in is OAuth 2.0 Authorization Code + PKCE — the distributed
   binary contains no secret. In Client Credentials mode the secret is entered
   by you and held in Windows Credential Manager.
@@ -338,7 +365,7 @@ folder exclusion while developing. Code-sign before distributing broadly.
   as the gate
 - ConnectWise Manage adapter (API-key model; `psa/adapter.py` is ready for it)
 - Code-signing for AV-friendly distribution
-- Remote ActivityWatch hosts (multi-machine capture) — config key exists
+- Encrypted (HTTPS) links between linked computers
 - Week view and richer reporting in the dashboard
 
 ## License

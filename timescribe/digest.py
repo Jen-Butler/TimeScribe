@@ -91,16 +91,10 @@ def delete_digest(d: date_cls) -> bool:
 def build_signal_feed(since: datetime, until: datetime) -> str:
     """Merge browser + AW into one chronological text feed for the LLM."""
     cfg = appconfig.load()
-    visits = history.read_enabled_history(
-        since=since, until=until,
-        ignore_prefixes=("chrome-extension://", "edge-extension://",
-                         "moz-extension://", "chrome://", "edge://", "about:"),
-        enabled_map=cfg.get("browser_profiles", {}),
-        exclude_profiles=cfg.get("exclude_profiles", []),
-        edge_override=cfg.get("edge_user_data_dir") or None,
-    )
-    windows = activitywatch.get_window_events(since, until)
-    afk = activitywatch.get_inactivity_periods(since, until)
+    from timescribe import sources
+    visits = sources.visits(since, until)
+    windows = sources.windows(since, until)
+    afk = sources.inactivity(since, until)
     # Same noise floor the activity view uses, so the AI sees exactly what
     # the technician sees when they review a block.
     min_focus = int(cfg.get("min_focus_seconds", 10) or 0)
@@ -110,19 +104,26 @@ def build_signal_feed(since: datetime, until: datetime) -> str:
     for v in visits:
         t = v["time"]
         tag = systems.tags_for(domain=v.get("domain"), title=v.get("title"), url=v.get("url"))
-        lines.append((t, f"{t:%H:%M} [{v['profile']} | {v['domain']}]{tag} {v['title'][:120]}"))
+        pc = f" @{v['computer']}" if v.get("computer") else ""
+        lines.append((t, f"{t:%H:%M} [{v['profile']} | {v['domain']}{pc}]{tag} {v['title'][:120]}"))
     for w in windows:
         if w["duration_s"] < min_focus:
             continue
         t = w["time"]
         mins = round(w["duration_s"] / 60, 1)
         tag = systems.tags_for(app=w.get("app"), title=w.get("title"))
-        lines.append((t, f"{t:%H:%M} [APP {w['app']}]{tag} {w['title'][:120]} ({mins}m focused)"))
+        pc = f" @{w['computer']}" if w.get("computer") else ""
+        lines.append((t, f"{t:%H:%M} [APP {w['app']}{pc}]{tag} {w['title'][:120]} ({mins}m focused)"))
     for a in afk:
         lines.append((a["start"], f"----- AFK: {a['minutes']} minutes ({a['start']:%H:%M}-{a['end']:%H:%M}) -----"))
 
     lines.sort(key=lambda x: x[0])
     feed = "\n".join(text for _, text in lines)
+    if sources.multi() and feed:
+        feed = ("NOTE: '@Name' in a tag is which of the technician's computers the line came from. "
+                "It is the same person; treat every computer as one timeline, and when two computers "
+                "show activity at the same minute, the one with browser visits or changing window "
+                "titles is where they were working.\n" + feed)
     print(f"[digest] {len(visits)} visits, {len(windows)} window events, "
           f"{len(afk)} AFK periods -> {len(lines)} feed lines")
     return feed

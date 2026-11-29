@@ -554,6 +554,30 @@
     </div>
     <h4 style="margin:18px 0 6px">Paired phones</h4>
     <div id="mobDevices" style="font-size:13px;color:var(--muted)">None yet.</div>
+
+    <h3 style="margin-top:28px">Linked computers</h3>
+    <p style="color:var(--muted);font-size:13px;margin-top:0">Work on more than one PC? Link them and this PC adds the other computer's app focus, browser history, away time and screenshots to the same day, so one digest and one set of drafts covers both. Both PCs need TimeScribe running on the same network. The other computer's activity is read when needed and is not copied here permanently; drafts, settings and Halo posting stay on this PC.</p>
+
+    <h4 style="margin:14px 0 6px">Read another computer's activity here</h4>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:6px">On the other PC: Settings › Mobile › turn on <em>Share this PC's activity</em>, then <em>Get a link code</em>. Enter what it shows:</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input id="peerAddr" placeholder="Address, e.g. 192.168.1.20:8771" style="width:230px;padding:5px 8px;font-size:13px;margin:0">
+      <input id="peerCode" placeholder="Code" maxlength="9" style="width:110px;padding:5px 8px;font-size:13px;margin:0;font-family:monospace;text-transform:uppercase">
+      <button type="button" id="peerLink" style="margin:0">Link</button>
+    </div>
+    <div id="peerLinked" style="font-size:13px;color:var(--muted);margin-top:8px">No computers linked.</div>
+
+    <h4 style="margin:18px 0 6px">Let linked computers read this PC</h4>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+      <input type="checkbox" id="peerShare" style="width:auto;margin:0"> Share this PC's activity with computers I link (read-only)
+    </label>
+    <div id="peerShareInfo" style="font-size:13px;margin-top:8px"></div>
+    <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+      <button type="button" id="peerCodeBtn" style="display:none">Get a link code</button>
+      <button type="button" id="peerFwBtn" style="display:none">Allow through Windows Firewall</button>
+    </div>
+    <div id="peerCodeBox" style="display:none;margin-top:10px;padding:12px;border:1px solid var(--border);border-radius:10px;font-size:13px"></div>
+    <div id="peerClients" style="font-size:13px;color:var(--muted);margin-top:8px"></div>
   </div><!-- /ssec mobile -->
 
   <div class="ssec" data-ssec="system" style="display:none">
@@ -1043,7 +1067,7 @@ function showSettingsSection(sec) {
   });
   if (sec === 'prompts') loadPrompts();
   if (sec === 'screenshots') loadShotsSettings();
-  if (sec === 'mobile') loadMobile();
+  if (sec === 'mobile') { loadMobile(); loadPeers(true); }
 }
 
 // ---- AI credits (estimated): Settings panel + header pill ----
@@ -1136,6 +1160,75 @@ $('mobPair').onclick = async () => {
     $('mobPairUrl').textContent = r.url;
     $('mobCode').textContent = r.code.replace(/(.{4})(.{4})/, '$1-$2');
   } catch (e) { showToast('Pairing failed: ' + e.message, false); }
+};
+// ---- linked computers ----
+const _pe = x => String(x == null ? '' : x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+const _pj = (path, body) => api(path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {})});
+async function loadPeers(refresh) {
+  try {
+    const p = await api('/api/peers' + (refresh ? '?refresh=true' : ''));
+    $('peerShare').checked = !!p.sharing;
+    $('peerCodeBtn').style.display = p.sharing ? '' : 'none';
+    const fwKnown = p.firewall_rule !== null && p.firewall_rule !== undefined;
+    $('peerFwBtn').style.display = (p.sharing && fwKnown && !p.firewall_rule) ? '' : 'none';
+    $('peerShareInfo').innerHTML = !p.sharing ? '' :
+      'This PC is <strong>' + _pe(p.name) + '</strong> at <code>' + _pe(p.address) + '</code> · '
+      + (p.listening ? '<span class="ok-text">listening</span>' : '<span class="err-text">not listening</span>')
+      + (fwKnown && !p.firewall_rule ? '<br><span style="color:var(--warn,#f59e0b)">Windows Firewall will block the other computer until port ' + p.port + ' is allowed.</span>' : '');
+    if (p.sharing && !fwKnown) { clearTimeout(window._peerFwPoll); window._peerFwPoll = setTimeout(() => loadPeers(false), 4000); }
+    if (!p.sharing) $('peerCodeBox').style.display = 'none';
+    $('peerLinked').innerHTML = (p.linked && p.linked.length) ? p.linked.map(c =>
+      `<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
+         <span style="flex:1;color:var(--text)">${_pe(c.name)} <span style="color:var(--muted)">· ${_pe(c.address)}</span></span>
+         <span class="pill ${c.online ? 'ok' : (c.online === false ? 'err' : '')}" style="font-size:11px">${c.online ? 'connected' : (c.online === false ? _pe(c.error || 'offline') : 'not checked yet')}</span>
+         <button type="button" data-unlink="${_pe(c.id)}" style="margin:0;padding:3px 10px;font-size:12px">Unlink</button>
+       </div>`).join('') : 'No computers linked.';
+    $('peerLinked').querySelectorAll('button[data-unlink]').forEach(b => b.onclick = async () => {
+      if (!confirm('Unlink this computer? Its activity will no longer appear here.')) return;
+      await _pj('/api/peers/unlink', {id: b.dataset.unlink}); loadPeers(false);
+    });
+    $('peerClients').innerHTML = (p.clients && p.clients.length) ? '<div style="margin-bottom:2px">Computers that can read this PC:</div>' + p.clients.map(c =>
+      `<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
+         <span style="flex:1;color:var(--text)">${_pe(c.name)}</span>
+         <span>linked ${_pe((c.created||'').slice(0,10))} · last read ${_pe((c.last_seen||'').replace('T',' ').slice(0,16))}</span>
+         <button type="button" data-prevoke="${_pe(c.id)}" style="margin:0;padding:3px 10px;font-size:12px">Revoke</button>
+       </div>`).join('') : '';
+    $('peerClients').querySelectorAll('button[data-prevoke]').forEach(b => b.onclick = async () => {
+      if (!confirm('Revoke this computer? It will no longer be able to read this PC.')) return;
+      await _pj('/api/peers/revoke', {id: b.dataset.prevoke}); loadPeers(false);
+    });
+  } catch (e) { $('peerLinked').textContent = 'Could not load linked computers: ' + e.message; }
+}
+$('peerShare').onchange = async () => {
+  try { await _pj('/api/peers/sharing', {enabled: $('peerShare').checked});
+        showToast($('peerShare').checked ? 'Sharing on.' : 'Sharing off.', true); }
+  catch (e) { showToast('Could not change sharing: ' + e.message, false); }
+  setTimeout(() => loadPeers(false), 700);
+};
+$('peerCodeBtn').onclick = async () => {
+  try {
+    const r = await _pj('/api/peers/code');
+    $('peerCodeBox').style.display = '';
+    $('peerCodeBox').innerHTML = 'On the other PC, under <em>Read another computer\'s activity here</em>, enter:'
+      + '<div style="margin-top:6px">Address <strong style="font-family:monospace;font-size:15px">' + _pe(r.address) + '</strong></div>'
+      + '<div style="margin-top:4px">Code <strong style="font-family:monospace;font-size:16px;letter-spacing:.08em">' + _pe(r.code.replace(/(.{4})(.{4})/, '$1-$2')) + '</strong> · valid for 10 minutes, single use</div>';
+  } catch (e) { showToast('Could not create a code: ' + e.message, false); }
+};
+$('peerLink').onclick = async () => {
+  const address = $('peerAddr').value.trim(), code = $('peerCode').value.trim();
+  if (!address || !code) { showToast('Enter the other computer\'s address and code.', false); return; }
+  $('peerLink').disabled = true;
+  try {
+    const r = await _pj('/api/peers/link', {address, code});
+    showToast('Linked to ' + r.name + '.', true);
+    $('peerAddr').value = ''; $('peerCode').value = '';
+  } catch (e) { showToast(e.message, false); }
+  finally { $('peerLink').disabled = false; loadPeers(false); }
+};
+$('peerFwBtn').onclick = async () => {
+  showToast('Windows will ask for permission to add the firewall rule…', true);
+  try { await api('/api/mobile/firewall', {method:'POST'}); } catch (e) { /* ignore */ }
+  setTimeout(() => loadPeers(false), 2500);
 };
 $('mobFwBtn').onclick = async () => {
   showToast('Windows will ask for permission to add the firewall rule…', true);
@@ -2818,7 +2911,7 @@ async function loadTimeline() {
   const appsY = lanes[0].y, appsH = lanes[0].h;
   for (const w of r.windows) {
     const bx = x(w.start), bw = Math.max(1.5, (w.end - w.start) * PPM);
-    const tip = `${esc(w.app)} — ${esc(w.title)}\n${w.clock} · ${Math.round((w.end-w.start))} min`;
+    const tip = `${esc(w.app)}${w.computer ? ' @' + esc(w.computer) : ''} — ${esc(w.title)}\n${w.clock} · ${Math.round((w.end-w.start))} min`;
     s += `<rect x="${bx}" y="${appsY}" width="${bw}" height="${appsH}" rx="2" fill="${tlColor(w.app)}"`
        + ` opacity="0.85" data-tip="${tip.replace(/"/g,'&quot;')}"/>`;
   }
@@ -3117,7 +3210,7 @@ async function openActivityDetail(i) {
       + `</div>`;
     html += apps.length ? apps.map(w => {
       const prof = browserProfile(w.app, w.title);
-      const label = prof ? 'Edge · ' + esc(prof) : esc(w.app);
+      const label = (prof ? 'Edge · ' + esc(prof) : esc(w.app)) + (w.computer ? ` <span style="color:var(--muted);font-weight:400">@${esc(w.computer)}</span>` : '');
       const tag = prof ? `<span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${tlColor(prof)};margin-right:4px"></span>` : '';
       return `<div style="display:flex;gap:8px;font-size:12px;padding:1px 0">`
         + `<span style="color:var(--muted);min-width:40px">${fmtClk(Math.max(s, w.start))}</span>`
@@ -3135,7 +3228,7 @@ async function openActivityDetail(i) {
         ? `<a href="${esc(v.url)}" data-adv="${vi}" style="flex:1;color:var(--accent);text-decoration:none;cursor:pointer">${label} ↗</a>`
         : `<span style="flex:1">${label}</span>`;
       return `<div style="display:flex;gap:8px;font-size:12px;padding:1px 0"><span style="color:var(--muted);min-width:44px">${v.clock}</span>`
-        + `<span style="min-width:120px">[${esc(v.profile)}]</span>${body}</div>`;
+        + `<span style="min-width:120px">[${esc(v.profile)}]${v.computer ? ' <span style="color:var(--muted)">@' + esc(v.computer) + '</span>' : ''}</span>${body}</div>`;
     }).join('')
       : '<div style="color:var(--muted)">No browser visits in this window.</div>';
     // Screenshots captured inside this entry's window (local recorder).

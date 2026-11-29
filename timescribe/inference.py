@@ -118,12 +118,9 @@ def demote_unsupported(items: List[dict], tmap: dict, target) -> int:
     day0 = _dtm.combine(target, _tm.min)
     try:
         cfg = appconfig.load()
-        wins = _aw.get_window_events(day0, _dtm.combine(target, _tm.max))
-        visits = _hist.read_enabled_history(
-            since=day0, until=_dtm.combine(target, _tm.max),
-            enabled_map=cfg.get("browser_profiles", {}),
-            exclude_profiles=cfg.get("exclude_profiles", []),
-            edge_override=cfg.get("edge_user_data_dir") or None)
+        from timescribe import sources as _src
+        wins = _src.windows(day0, _dtm.combine(target, _tm.max))
+        visits = _src.visits(day0, _dtm.combine(target, _tm.max))
     except Exception as exc:
         print(f"[inference] evidence check skipped: {exc}")
         return 0
@@ -655,7 +652,8 @@ def fill_timesheet_gaps(adapter, target: Optional[date_cls] = None) -> dict:
         return {"drafts": [], "note": "No gaps in the timesheet for this day."}
 
     feed = digest_mod.build_signal_feed(since, until)
-    afk = _aw.get_inactivity_periods(since, until)
+    from timescribe import sources as _src
+    afk = _src.inactivity(since, until)
     afk_lines = [f"{a['start'].strftime('%H:%M')}-{a['end'].strftime('%H:%M')}"
                  for a in afk]
     tickets = []

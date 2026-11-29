@@ -58,6 +58,7 @@ def index():
 # ---------- Mobile access (LAN listener, paired devices only) ----------
 
 from timescribe import mobile as _mobile
+from timescribe import peers as _peers
 from fastapi import Request
 from fastapi.responses import RedirectResponse, Response as _Resp
 
@@ -87,6 +88,13 @@ async def _mobile_gate(request: Request, call_next):
     if _mobile.is_loopback(host):
         return await call_next(request)
     path = request.url.path
+    # A linked computer reading this PC's activity (read-only, its own key).
+    if path.startswith("/api/peer/"):
+        if not _peers.sharing_enabled() or not _mobile.is_private(host):
+            return _Resp("Not available", status_code=403)
+        if path != "/api/peer/pair" and _peers.verify(request.headers.get(_peers.HEADER)) is None:
+            return _Resp('{"error":"not linked"}', status_code=401, media_type="application/json")
+        return await call_next(request)
     # Not from this PC: must be LAN, mobile must be on, path must be allowed.
     if not _mobile.enabled() or not _mobile.is_private(host):
         return _Resp("Not available", status_code=403)
@@ -233,6 +241,119 @@ def mobile_info():
         "firewall_rule": _mobile.firewall_rule_exists(),
         "devices": _mobile.list_devices(),
     }
+
+
+# ---------- Linked computers ----------
+
+class _PeerPair(BaseModel):
+    code: str
+    name: Optional[str] = None
+
+
+class _PeerLink(BaseModel):
+    address: str
+    code: str
+
+
+class _PeerId(BaseModel):
+    id: str
+
+
+class _PeerSharing(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/peer/pair")
+def peer_pair(body: _PeerPair):
+    """Another TimeScribe PC exchanges a one-time code for a read-only key."""
+    import socket
+    r = _peers.redeem_code(body.code, body.name or "Computer")
+    if r is None:
+        raise HTTPException(400, "Unknown or expired code")
+    return {**r, "hostname": socket.gethostname()}
+
+
+@app.get("/api/peer/info")
+def peer_info():
+    return {"name": _peers.my_name()}
+
+
+@app.get("/api/peer/activity")
+def peer_activity(since: str, until: str):
+    from datetime import datetime as _dtm, timedelta as _tdl
+    from timescribe import sources as _src
+    a, b = _dtm.fromisoformat(since), _dtm.fromisoformat(until)
+    if b <= a or b - a > _tdl(days=2):
+        raise HTTPException(400, "Bad range")
+    return _src.local_payload(a, b)
+
+
+@app.get("/api/peer/screenshots")
+def peer_screenshots(day: str):
+    from timescribe import screenshots as _shots
+    return {"items": _shots.load_index(_date.fromisoformat(day))}
+
+
+@app.get("/api/peer/screenshots/file")
+def peer_screenshot_file(day: str, name: str):
+    from fastapi.responses import FileResponse, Response
+    from timescribe import screenshots as _shots
+    p = _shots.file_path(_date.fromisoformat(day), name)
+    if p is None:
+        return Response(status_code=404)
+    return FileResponse(str(p), media_type="image/jpeg")
+
+
+@app.get("/api/peers")
+def peers_info(refresh: bool = False):
+    """Settings view: who may read this PC, and which PCs this one reads."""
+    return {"name": _peers.my_name(),
+            "sharing": _peers.sharing_enabled(),
+            "listening": _mobile.listening(),
+            "address": f"{_mobile.lan_ip()}:{_mobile.port()}",
+            "port": _mobile.port(),
+            "firewall_rule": _mobile.firewall_rule_exists() if _peers.sharing_enabled() else None,
+            "clients": _peers.list_clients(),
+            "linked": _peers.status(refresh=refresh)}
+
+
+@app.post("/api/peers/sharing")
+def peers_sharing(body: _PeerSharing):
+    cfg = appconfig.load()
+    cfg["peer_sharing_enabled"] = bool(body.enabled)
+    appconfig.save(cfg)
+    try:
+        _mobile.apply(app)
+    except Exception as exc:
+        print(f"[peers] listener apply failed: {exc}")
+    return {"ok": True, "sharing": bool(body.enabled)}
+
+
+@app.post("/api/peers/code")
+def peers_code():
+    if not _peers.sharing_enabled():
+        raise HTTPException(400, "Turn on sharing first")
+    _mobile.apply(app)
+    return {**_peers.new_code(), "address": f"{_mobile.lan_ip()}:{_mobile.port()}"}
+
+
+@app.post("/api/peers/link")
+def peers_link(body: _PeerLink):
+    try:
+        p = _peers.link(body.address, body.code)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "name": p["name"]}
+
+
+@app.post("/api/peers/unlink")
+def peers_unlink(body: _PeerId):
+    return {"ok": _peers.unlink(body.id)}
+
+
+@app.post("/api/peers/revoke")
+def peers_revoke(body: _PeerId):
+    return {"ok": _peers.revoke_client(body.id)}
 
 
 @app.post("/api/mobile/pair")
@@ -824,8 +945,19 @@ def screenshots_list(day: str = None):
     status. Optional from_min/to_min filtering is done client-side."""
     from timescribe import screenshots as _shots
     target = _date.fromisoformat(day) if day else _date.today()
-    return {"day": target.isoformat(), "items": _shots.load_index(target),
-            "status": _shots.status()}
+    items = _shots.load_index(target)
+    linked = _peers.linked()
+    if linked:
+        me = _peers.my_name()
+        items = [{**it, "computer": me} for it in items]
+        for p in linked:
+            r = _peers.request(p, "/api/peer/screenshots", {"day": target.isoformat()})
+            for it in (r or {}).get("items", []):
+                if it.get("file"):
+                    items.append({**it, "file": f"@{p['id']}@{it['file']}", "computer": p["name"],
+                                  "app": f"{it.get('app') or ''} @{p['name']}".strip()})
+        items.sort(key=lambda it: str(it.get("time") or it.get("t") or ""))
+    return {"day": target.isoformat(), "items": items, "status": _shots.status()}
 
 
 @app.get("/api/screenshots/file")
@@ -835,6 +967,15 @@ def screenshots_file(day: str, name: str):
     from fastapi.responses import FileResponse, Response
     from timescribe import screenshots as _shots
     target = _date.fromisoformat(day)
+    if name.startswith("@"):                      # a linked computer's screenshot
+        _, pid, rname = (name.split("@", 2) + ["", ""])[:3]
+        peer = next((x for x in _peers.linked() if x["id"] == pid), None)
+        r = _peers.request(peer, "/api/peer/screenshots/file",
+                           {"day": target.isoformat(), "name": rname}, raw=True) if peer else None
+        if r is None:
+            return Response(status_code=404)
+        return Response(content=r.content, media_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=86400"})
     p = _shots.file_path(target, name)
     if p is None:
         return Response(status_code=404)
@@ -1670,32 +1811,28 @@ def timeline(day: str = None):
     def mins(dt):
         return round(dt.hour * 60 + dt.minute + dt.second / 60, 2)
 
-    cfg = appconfig.load()
+    from timescribe import sources as _src
     try:
-        visits = _history.read_enabled_history(
-            since=since, until=until,
-            ignore_prefixes=("chrome-extension://", "edge-extension://",
-                             "moz-extension://", "chrome://", "edge://", "about:"),
-            enabled_map=cfg.get("browser_profiles", {}),
-            exclude_profiles=cfg.get("exclude_profiles", []),
-            edge_override=cfg.get("edge_user_data_dir") or None)
+        visits = _src.visits(since, until)
     except Exception as exc:
         print(f"[timeline] history read failed: {exc}")
         visits = []
-    windows = _aw.get_window_events(since, until)
-    afk = _aw.get_inactivity_periods(since, until)
+    windows = _src.windows(since, until)
+    afk = _src.inactivity(since, until)
 
     win_out = []
     for w in windows:
         end = w["time"] + _timedelta(seconds=w["duration_s"])
         win_out.append({"start": mins(w["time"]), "end": mins(end),
                         "app": w["app"], "title": w["title"],
+                        "computer": w.get("computer", ""),
                         "clock": w["time"].strftime("%H:%M")})
     vis_out = [{"t": mins(v["time"]), "domain": v["domain"],
                 "title": v["title"], "profile": v["profile"],
                 "url": v.get("url", ""),
                 "profile_folder": v.get("profile_folder", ""),
                 "browser_key": v.get("browser_key", ""),
+                "computer": v.get("computer", ""),
                 "clock": v["time"].strftime("%H:%M")} for v in visits]
     afk_out = [{"start": mins(a["start"]), "end": mins(a["end"]),
                 "minutes": a["minutes"]} for a in afk]
