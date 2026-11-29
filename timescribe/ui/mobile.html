@@ -149,23 +149,62 @@
 
   if (mode !== 'app') {
     $('bar').style.display = 'none'; $('hdr').style.display = 'none';
+    const HTTPS_BASE = '__HTTPS_BASE__', CA_FP = '__CA_FP__';
+    const hashCode = () => (location.hash || '').replace(/^#/, '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8);
     const pages = {
-      badcode: '<div class="center"><h2>Code not valid</h2><p>That pairing code is wrong or has expired (they last 10 minutes). On the PC open TimeScribe → Settings → Mobile and tap <b>Pair a phone</b> for a fresh one.</p></div>',
-      unpaired: '<div class="center"><h2>This phone isn\'t paired</h2><p>On the PC open TimeScribe → Settings → Mobile → <b>Pair a phone</b>, then scan the QR code with this phone. You only do this once.</p></div>',
-      setup: `<div class="center" style="min-height:auto;padding-top:40px"><h2>Paired ✓ — one more step</h2>
-        <p>To use TimeScribe as an installed app, your phone needs to trust this PC's certificate. One time only.</p>
+      unpaired: `<div class="center"><h2>This phone isn't paired</h2><p>On the PC open TimeScribe → Settings → Mobile → <b>Pair a phone</b>, then scan the QR code with this phone, or enter the code it shows.</p>
+        <a href="/m/pair"><button class="accent">Enter a pairing code</button></a></div>`,
+      start: `<div class="center" style="min-height:auto;padding-top:40px"><h2>Set up this phone</h2>
+        <p id="stChk">Checking whether this phone already trusts the PC…</p>
+        <div id="stSteps" style="display:none">
+        <p>TimeScribe only talks to your phone over an encrypted connection. For that, the phone has to trust this PC's certificate. One time only.</p>
         <ol class="steps">
           <li><a href="/m/ca.crt" download="TimeScribe-CA.crt"><button class="accent">Download certificate</button></a>
             <p>Saves <code>TimeScribe-CA.crt</code> to your phone.</p></li>
           <li>Install it as a <b>CA certificate</b>
             <p><b>Android:</b> Settings → Security &amp; privacy → More security settings → Encryption &amp; credentials → Install a certificate → <b>CA certificate</b> → Install anyway → pick the file.<br>
-               <b>iPhone:</b> Settings → Profile Downloaded → Install, then Settings → General → About → Certificate Trust Settings → turn on <b>TimeScribe Local CA</b>.</p></li>
-          <li><a href="__HTTPS_URL__"><button class="good">Open the secure app</button></a>
-            <p>Then in Chrome: menu ⋮ → <b>Install app</b> (or Add to Home screen). On iPhone: Share → Add to Home Screen.</p></li>
-        </ol>
-        <p style="margin-top:18px">Prefer not to install the certificate? <a href="/m" style="color:var(--accent)">Keep using the plain-HTTP page</a> — everything works, it just stays a browser tab.</p></div>`
+               <b>iPhone:</b> Settings → Profile Downloaded → Install, then Settings → General → About → Certificate Trust Settings → turn on <b>TimeScribe Local CA</b>.</p>
+            <p>Check before installing: the certificate's SHA-256 fingerprint should start with <b style="font-family:monospace;color:var(--text)">${esc(CA_FP)}</b>, the same as shown on the PC under Settings → Mobile.</p></li>
+          <li><button class="good" id="stGo">Continue</button>
+            <p>Opens the encrypted page and pairs this phone. If the browser warns that the connection is not private, the certificate is not installed yet: go back and finish step 2.</p></li>
+        </ol></div></div>`,
+      pair: `<div class="center"><h2>Pair this phone</h2>
+        <p>Enter the code shown on the PC (TimeScribe → Settings → Mobile → <b>Pair a phone</b>).</p>
+        <input id="prCode" inputmode="latin" autocapitalize="characters" autocomplete="off" maxlength="9" placeholder="XXXX-XXXX"
+               style="font-family:monospace;font-size:22px;letter-spacing:.1em;text-align:center;width:11em;padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--text)">
+        <button class="accent" id="prGo">Pair</button>
+        <p id="prMsg" style="min-height:1.4em"></p></div>`
     };
     $('main').innerHTML = pages[mode] || pages.unpaired;
+    if (mode === 'start') {
+      const go = () => { location.href = HTTPS_BASE + '/m/pair' + (hashCode() ? '#' + hashCode() : ''); };
+      $('stGo').onclick = go;
+      const showSteps = () => { $('stChk').style.display = 'none'; $('stSteps').style.display = ''; };
+      // Succeeds only if the phone already trusts the certificate.
+      const t = setTimeout(showSteps, 4000);
+      fetch(HTTPS_BASE + '/m/ping', {mode: 'no-cors', cache: 'no-store'})
+        .then(() => { clearTimeout(t); go(); })
+        .catch(() => { clearTimeout(t); showSteps(); });
+    }
+    if (mode === 'pair') {
+      const msg = (t, bad) => { $('prMsg').textContent = t; $('prMsg').style.color = bad ? 'var(--bad,#f87171)' : 'var(--muted)'; };
+      const submit = async () => {
+        const code = $('prCode').value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        if (code.length !== 8) { msg('The code is 8 characters.', true); return; }
+        $('prGo').disabled = true; msg('Pairing…');
+        try {
+          const r = await fetch('/m/pair', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({code})});
+          if (r.ok) { history.replaceState(null, '', '/m/pair'); location.replace('/m'); return; }
+          const j = await r.json().catch(() => ({}));
+          msg(j.detail || 'That code was not accepted.', true);
+        } catch (e) { msg('Could not reach the PC: ' + e.message, true); }
+        $('prGo').disabled = false;
+      };
+      $('prGo').onclick = submit;
+      $('prCode').addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+      const c = hashCode();
+      if (c.length === 8) { $('prCode').value = c.replace(/(.{4})(.{4})/, '$1-$2'); submit(); }
+    }
     return;
   }
 

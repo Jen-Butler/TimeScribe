@@ -65,12 +65,28 @@ from fastapi.responses import RedirectResponse, Response as _Resp
 
 # What a paired phone may call. Everything else (settings, secrets, logs,
 # update/restart, screenshots, mobile admin) stays loopback-only.
-_MOBILE_ALLOW_PREFIXES = (
-    "/m", "/favicon.ico", "/manifest.webmanifest", "/icon-",
-    "/api/status", "/api/summary", "/api/drafts", "/api/digest",
-    "/api/tickets/mine", "/api/tickets/search", "/api/ticket",
-    "/api/timesheet", "/api/posted", "/api/scheduler/status", "/api/timeline",
-)
+# What a PAIRED phone may call: exact method + path, nothing by prefix.
+# Review, edit, post/unpost, and view the day's activity and screenshots.
+# Settings, secrets, logs, updates, restart, firewall, purge/pause, pairing
+# administration, linked computers and ticket lookups by id are not here.
+_PHONE_ALLOW = {("GET", p) for p in (
+    "/m", "/api/status", "/api/summary", "/api/drafts", "/api/digest",
+    "/api/tickets/mine", "/api/tickets/recent", "/api/timesheet", "/api/timeline",
+    "/api/screenshots", "/api/screenshots/file",
+)} | {("POST", p) for p in (
+    "/api/digest/rebuild",
+    "/api/drafts/action", "/api/drafts/add", "/api/drafts/fill-gaps", "/api/drafts/ignore",
+    "/api/drafts/merge", "/api/drafts/post-one", "/api/drafts/split", "/api/drafts/suggest",
+    "/api/drafts/summarize", "/api/drafts/unpost", "/api/drafts/update",
+)}
+# Reachable over HTTPS without a pairing cookie (the pairing flow itself and
+# static, public files).
+_PHONE_PUBLIC = {("GET", "/m/start"), ("GET", "/m/pair"), ("POST", "/m/pair"), ("GET", "/m/ping"),
+                 ("GET", "/m/ca.crt"), ("GET", "/m/manifest.webmanifest"), ("GET", "/m/sw.js"),
+                 ("GET", "/favicon.ico"), ("GET", "/icon-192.png"), ("GET", "/icon-512.png")}
+# Reachable over plain HTTP: only what a phone needs BEFORE it trusts this
+# PC's certificate. No codes, cookies or data ever travel here.
+_PHONE_HTTP = {("GET", "/m/start"), ("GET", "/m/ca.crt"), ("GET", "/favicon.ico"), ("GET", "/icon-192.png")}
 
 
 @app.middleware("http")
@@ -115,17 +131,20 @@ async def _mobile_gate(request: Request, call_next):
         if path not in ("/api/peer/pair", "/api/peer/ca") and _peers.verify(request.headers.get(_peers.HEADER)) is None:
             return _Resp('{"error":"not linked"}', status_code=401, media_type="application/json")
         return _harden(await call_next(request))
-    # Not from this PC: must be LAN, mobile must be on, path must be allowed.
+    # Not from this PC: must be LAN, mobile must be on, request must be listed.
     if not _mobile.enabled() or not _mobile.is_private(host):
         return _Resp("Not available", status_code=403)
-    allowed = any(path == p or path.startswith(p) for p in _MOBILE_ALLOW_PREFIXES)
-    # Screenshots: the phone may VIEW them (index + files), never purge/pause.
-    if path in ("/api/screenshots", "/api/screenshots/file") and request.method == "GET":
-        allowed = True
-    if not allowed:
+    key = (request.method, path)
+    if request.url.scheme != "https":
+        if key in _PHONE_HTTP:
+            return _harden(await call_next(request))
+        if request.method == "GET" and (path == "/m" or path.startswith("/m/")):
+            return RedirectResponse(url="/m/start", status_code=303)
+        return _Resp("HTTPS required", status_code=426)
+    if key in _PHONE_PUBLIC:
+        return _harden(await call_next(request))
+    if key not in _PHONE_ALLOW:
         return _Resp("Not available on mobile", status_code=403)
-    if path.startswith(("/m/pair", "/m/setup", "/m/ca.crt", "/m/manifest", "/m/sw.js")):
-        return _harden(await call_next(request))               # pairing/setup = the login
     if _mobile.verify_token(request.cookies.get(_mobile.COOKIE)) is None:
         if path.startswith("/api/"):
             return _Resp('{"error":"not paired"}', status_code=401,
@@ -137,6 +156,9 @@ async def _mobile_gate(request: Request, call_next):
 def _mobile_page(mode: str = "app") -> str:
     p = _ui_path().parent / "mobile.html"
     html = p.read_text(encoding="utf-8") if p.exists() else "<h2>mobile.html missing</h2>"
+    if mode in ("start", "pair", "unpaired"):
+        html = (html.replace("__HTTPS_BASE__", _mobile.https_url())
+                    .replace("__CA_FP__", _mobile.ca_fingerprint()))
     return html.replace("__MODE__", mode)
 
 
@@ -145,52 +167,68 @@ def mobile_index():
     return _mobile_page("app")
 
 
-@app.get("/m/pair")
-def mobile_pair(code: str = "", request: Request = None):
-    """The phone lands here once from the QR/URL. A valid code becomes a
-    long-lived device cookie; the browser is then sent on -- to the
-    certificate setup page when HTTPS is on and this came in over HTTP,
-    otherwise straight to /m."""
-    ua = (request.headers.get("user-agent", "") if request else "")[:200]
+class _PhonePair(BaseModel):
+    code: str
+
+
+@app.get("/m/start", response_class=HTMLResponse)
+def mobile_start(request: Request):
+    """Where the QR code lands, over plain HTTP: install this PC's
+    certificate, then continue to the encrypted pairing page. Carries no
+    secrets (the pairing code stays in the URL fragment, in the browser)."""
+    if request.url.scheme == "https":
+        return RedirectResponse(url="/m/pair", status_code=303)
+    return HTMLResponse(_mobile_page("start"))
+
+
+@app.get("/m/setup")
+def mobile_setup():
+    return RedirectResponse(url="/m/start", status_code=303)
+
+
+@app.get("/m/ping")
+def mobile_ping():
+    """Lets the start page test whether the phone already trusts the
+    certificate (the request only succeeds if it does)."""
+    return _Resp("", status_code=204)
+
+
+@app.get("/m/pair", response_class=HTMLResponse)
+def mobile_pair_page(request: Request):
+    if request.url.scheme != "https" and not _mobile.is_loopback(request.client.host):
+        return RedirectResponse(url="/m/start", status_code=303)
+    return HTMLResponse(_mobile_page("pair"))
+
+
+@app.post("/m/pair")
+def mobile_pair(body: _PhonePair, request: Request):
+    """Exchange the one-time code for this phone's long-lived key. HTTPS only
+    (the gate refuses it over HTTP), so neither the code nor the key is ever
+    sent in the clear; the cookie is Secure and HttpOnly."""
+    ua = request.headers.get("user-agent", "")[:200]
     name = "Phone"
-    for key in ("iPhone", "iPad", "Android", "Pixel", "Samsung", "Windows", "Macintosh"):
-        if key in ua:
-            name = key
+    for k in ("iPhone", "iPad", "Android", "Pixel", "Samsung", "Windows", "Macintosh"):
+        if k in ua:
+            name = k
             break
-    ip = request.client.host if (request and request.client) else ""
+    ip = request.client.host if request.client else ""
     if not _guard.pair_allowed(ip):
-        return HTMLResponse(_mobile_page("badcode"), status_code=429)
-    token = _mobile.redeem_pairing_code(code, name)
+        raise HTTPException(429, "Too many wrong codes. Wait 15 minutes, then get a new code on the PC.")
+    token = _mobile.redeem_pairing_code(body.code, name)
     if not token:
         if _guard.pair_failed(ip):
             _mobile.cancel_pending(); _peers.cancel_pending()
-        return HTMLResponse(_mobile_page("badcode"), status_code=400)
+        raise HTTPException(400, "That code is wrong or has expired.")
     _guard.pair_succeeded(ip)
-    dest = "/m/setup" if (_mobile.https_enabled() and request and request.url.scheme == "http") else "/m"
-    resp = RedirectResponse(url=dest, status_code=303)
-    # No Secure flag on purpose: the cookie is set over HTTP during pairing and
-    # must also be sent to the HTTPS listener on the same host.
+    resp = _Resp('{"ok":true}', media_type="application/json")
     resp.set_cookie(_mobile.COOKIE, token, max_age=_mobile.TOKEN_MAX_AGE_S,
-                    httponly=True, samesite="lax", path="/")
+                    httponly=True, secure=True, samesite="lax", path="/")
     return resp
 
 
-@app.get("/m/setup", response_class=HTMLResponse)
-def mobile_setup(request: Request):
-    """One-time certificate install + 'Install app' instructions."""
-    paired = _mobile.verify_token(request.cookies.get(_mobile.COOKIE)) is not None
-    if not paired:
-        return HTMLResponse(_mobile_page("unpaired"), status_code=401)
-    html = _mobile_page("setup")
-    return html.replace("__HTTPS_URL__", _mobile.https_url() + "/m")
-
-
 @app.get("/m/ca.crt")
-def mobile_ca(request: Request):
-    """The local CA certificate (PEM) for the phone to install. Only for a
-    paired device; the CA's private key never leaves the PC."""
-    if _mobile.verify_token(request.cookies.get(_mobile.COOKIE)) is None and not _mobile.is_loopback(request.client.host):
-        return _Resp("Not paired", status_code=401)
+def mobile_ca():
+    """The local CA certificate (public half only) for the phone to install."""
     _mobile.ensure_certs()
     p = _mobile.ca_cert_path()
     if not p.exists():
@@ -265,6 +303,7 @@ def mobile_info():
         "lan_ip": _mobile.lan_ip(),
         "url": _mobile.base_url() + "/m",
         "firewall_rule": _mobile.firewall_rule_exists(),
+        "ca_fingerprint": _mobile.ca_fingerprint() if _mobile.enabled() else "",
         "devices": _mobile.list_devices(),
     }
 
@@ -461,9 +500,12 @@ def service_worker():
 def ui_png(asset: str):
     """Serve PWA icon PNGs from the ui/ folder (icon-192, icon-512)."""
     from fastapi.responses import FileResponse, Response
-    p = (_ui_path().parent / f"{asset}.png").resolve()
-    # keep it inside the ui dir
-    if p.exists() and str(p).startswith(str(_ui_path().parent.resolve())):
+    import re as _re
+    if not _re.fullmatch(r"[A-Za-z0-9_-]{1,40}", asset or ""):
+        return Response(status_code=404)
+    root = _ui_path().parent.resolve()
+    p = (root / f"{asset}.png").resolve()
+    if p.exists() and p.parent == root:
         return FileResponse(str(p), media_type="image/png")
     return Response(status_code=404)
 
@@ -516,8 +558,23 @@ class SecretUpdate(BaseModel):
 
 
 @app.get("/api/status")
-def status():
+def status(request: Request):
     cfg = appconfig.load()
+    if not _mobile.is_loopback(request.client.host if request.client else ""):
+        # A phone gets only what its page uses: no settings, no key state.
+        a = get_adapter()
+        connected, agent, warn = False, None, None
+        if a and a.is_authenticated():
+            connected = True
+            try:
+                rec = a.get_current_agent()
+                agent = {"id": rec.get("id"), "name": rec.get("name")}
+            except Exception:
+                agent = None
+            warn = a.attribution_warning()
+        return {"halo_connected": connected, "agent": agent, "halo_warning": warn,
+                "config": {k: cfg.get(k) for k in ("min_focus_seconds", "draft_sort_default",
+                                                    "time_format", "work_start", "work_end")}}
     a = get_adapter()
     halo_connected = False
     agent = None

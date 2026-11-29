@@ -521,12 +521,12 @@
 
   <div class="ssec" data-ssec="mobile" style="display:none">
     <h3 style="margin-top:0">Mobile access</h3>
-    <p style="color:var(--muted);font-size:13px;margin-top:0">Review and post the day's time entries from your phone's browser, on the same Wi-Fi. Nothing is stored on the phone except a pairing key; posting still goes through this PC's Halo connection. Only phones you pair here can connect, and only to the review pages.</p>
+    <p style="color:var(--muted);font-size:13px;margin-top:0">Review and post the day's time entries from your phone's browser, on the same Wi-Fi. Nothing is stored on the phone except a pairing key; posting still goes through this PC's Halo connection. Only phones you pair here can connect, only to the review pages, and only over an encrypted connection.</p>
     <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
       <input type="checkbox" id="mobEnabled" style="width:auto;margin:0"> Enable mobile access on this network
     </label>
     <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;margin-top:6px">
-      <input type="checkbox" id="mobHttps" style="width:auto;margin:0"> Also serve HTTPS (lets the phone "Install app"; the phone installs this PC's certificate once)
+      <input type="checkbox" id="mobHttps" checked disabled style="width:auto;margin:0"> Encrypted (HTTPS) only — always on. The phone installs this PC's certificate once.
     </label>
     <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:10px">
       <label style="margin:0;font-size:12px;color:var(--muted)">Port
@@ -548,7 +548,7 @@
           <div style="color:var(--muted);font-size:13px;margin-top:4px">or open this address on the phone:</div>
           <div id="mobPairUrl" style="font-family:monospace;font-size:13px;word-break:break-all;margin-top:4px"></div>
           <div style="margin-top:8px;font-size:13px">Code <strong id="mobCode" style="font-family:monospace;font-size:16px;letter-spacing:.08em"></strong> · valid for 10 minutes, single use</div>
-          <div style="color:var(--muted);font-size:12px;margin-top:8px">After the first visit the phone is remembered — no code next time. With HTTPS on, the phone is then walked through installing this PC's certificate (once) so Chrome offers <em>Install app</em>. Revoke the phone below if it's lost.</div>
+          <div style="color:var(--muted);font-size:12px;margin-top:8px">A new phone is first walked through installing this PC's certificate (once); pairing then happens on the encrypted page, so the code and the phone's key never cross the network in the clear. A phone that already has the certificate goes straight to pairing. Afterwards the phone is remembered — no code next time. Revoke the phone below if it's lost.</div>
         </div>
       </div>
     </div>
@@ -1120,7 +1120,8 @@ async function loadMobile() {
     $('mobEnabled').checked = !!m.enabled;
     $('mobPort').value = String(m.port || 8771);
     $('mobHttps').checked = m.https !== false;
-    $('mobUrl').innerHTML = !m.enabled ? '' : ('Phone address: <code>' + m.url + '</code>' + (m.https ? ' · secure: <code>' + m.https_url + '</code>' : ''));
+    $('mobUrl').innerHTML = !m.enabled ? '' : ('Phone address: <code>' + escH(m.https_url) + '</code> · setup: <code>' + escH(m.url) + '/start</code>'
+      + (m.ca_fingerprint ? '<br>Certificate fingerprint starts with <code>' + escH(m.ca_fingerprint) + '</code>' : ''));
     const up = m.enabled && m.listening && (!m.https || m.https_listening);
     $('mobState').textContent = !m.enabled ? 'off' : (up ? 'listening' : (m.listening ? 'HTTPS not listening' : 'not listening'));
     $('mobState').className = 'pill ' + (m.enabled ? (up ? 'ok' : 'err') : '');
@@ -1136,9 +1137,9 @@ async function loadMobile() {
       : '<span style="color:var(--warn,#f59e0b)">Windows Firewall will block the phone until port' + (m.https ? 's ' + m.port + ' and ' + m.https_port : ' ' + m.port) + ' are allowed. Use the button below (asks for admin once).</span>'));
     $('mobDevices').innerHTML = (m.devices && m.devices.length) ? m.devices.map(d =>
       `<div style="display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--border)">
-         <span style="flex:1;color:var(--text)">${d.name}</span>
-         <span>paired ${(d.created||'').slice(0,10)} · last seen ${(d.last_seen||'').replace('T',' ').slice(0,16)}</span>
-         <button type="button" data-rev="${d.id}" style="margin:0;padding:3px 10px;font-size:12px">Revoke</button>
+         <span style="flex:1;color:var(--text)">${escH(d.name)}</span>
+         <span>${d.stale ? '<span style="color:var(--warn,#f59e0b)">paired before encryption — no longer accepted, pair it again</span>' : 'paired ' + escH((d.created||'').slice(0,10)) + ' · last seen ' + escH((d.last_seen||'').replace('T',' ').slice(0,16))}</span>
+         <button type="button" data-rev="${escH(d.id)}" style="margin:0;padding:3px 10px;font-size:12px">Revoke</button>
        </div>`).join('') : 'None yet.';
     $('mobDevices').querySelectorAll('button[data-rev]').forEach(b => b.onclick = async () => {
       if (!confirm('Revoke this phone? It will need to be paired again.')) return;
@@ -1161,7 +1162,7 @@ $('mobPair').onclick = async () => {
     $('mobPairBox').style.display = '';
     $('mobQr').innerHTML = r.qr_png ? '<img src="' + r.qr_png + '" alt="Pairing QR code" style="width:260px;height:260px;image-rendering:pixelated;display:block">'
                                      : '<div style="color:#333;font-size:12px;padding:20px">QR unavailable — type the address</div>';
-    $('mobPairUrl').textContent = r.url;
+    $('mobPairUrl').textContent = r.url.split('#')[0];
     $('mobCode').textContent = r.code.replace(/(.{4})(.{4})/, '$1-$2');
   } catch (e) { showToast('Pairing failed: ' + e.message, false); }
 };

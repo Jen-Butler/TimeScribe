@@ -154,11 +154,16 @@ Nothing is stored on the phone except a pairing key.
 1. **Settings › Mobile** → tick *Enable mobile access* → **Save**.
 2. Allow the ports through Windows Firewall (the tab has a button; it adds a
    private-network rule). Default ports: **8771** (HTTP) and **8772** (HTTPS).
-3. **Pair a phone** → scan the QR code. Codes are single-use and expire in 10
-   minutes. The phone is remembered until you revoke it from the device list.
-4. Optional, for a home-screen app: the phone is offered TimeScribe's local
-   certificate to install once, after which Chrome's **Install app** works
-   over HTTPS. Without it, the plain-HTTP page works as a browser tab.
+3. **Pair a phone** → scan the QR code. A new phone is first walked through
+   installing this PC's certificate (once; compare the fingerprint it shows
+   with the one on the PC), then pairs on the encrypted page. Codes are
+   single-use and expire in 10 minutes. The phone is remembered until you
+   revoke it from the device list.
+4. For a home-screen app, use Chrome's **Install app** on the phone page.
+
+The phone only ever gets the app over HTTPS. Port 8771 serves just the setup
+page and the certificate download; the pairing code and the phone's key never
+cross the network unencrypted.
 
 The phone page has the entries list with the same editing tools as the
 desktop, the day's activity log, and the Halo timesheet. Settings, API keys,
@@ -356,7 +361,8 @@ folder exclusion while developing. Code-sign before distributing broadly.
   only reach the review endpoints; settings, secrets, logs, updates, and
   screenshot deletion are refused. Only a hash of each device key is stored.
   The HTTPS certificate comes from a local certificate authority whose private
-  key never leaves the PC. Pairing itself happens over plain HTTP on your LAN.
+  key never leaves the PC. A phone may call only an exact list of review
+  endpoints (no settings, logs, ticket lookups by number, or administration).
 - Linked computers get a separate per-computer key that can only read raw
   activity and screenshots, and they talk over HTTPS only. The reading PC
   pins the sharing PC's certificate authority when linking and accepts no
@@ -364,9 +370,12 @@ folder exclusion while developing. Code-sign before distributing broadly.
   both PCs prove they know it (via a slow key derivation) together with the
   certificate's fingerprint, so a machine in the middle cannot complete a
   link, learn the code, or obtain the key.
-- Phone pairing still starts over plain HTTP (a phone cannot trust the PC's
-  certificate until it has installed it), so pair phones on a network you
-  trust.
+- Phone pairing and all phone traffic are HTTPS-only. Plain HTTP serves only
+  the setup page and the public certificate; the pairing code travels in the
+  URL fragment (never sent by browsers) until the encrypted page submits it,
+  and the device cookie is `Secure` and `HttpOnly`. The one step that depends
+  on you is installing the right certificate: check its fingerprint against
+  the one shown on the PC, on a network you trust.
 - Browser sign-in is OAuth 2.0 Authorization Code + PKCE — the distributed
   binary contains no secret. In Client Credentials mode the secret is entered
   by you and held in Windows Credential Manager.

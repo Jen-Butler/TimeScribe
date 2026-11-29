@@ -87,7 +87,9 @@ def enabled() -> bool:
 
 
 def https_enabled() -> bool:
-    return bool(appconfig.load().get("mobile_https", True))
+    """Always on: phones only ever get the app over HTTPS. (The old
+    `mobile_https` setting is ignored.)"""
+    return True
 
 
 def https_port() -> int:
@@ -116,7 +118,10 @@ def new_pairing_code() -> dict:
             if e < time.time():
                 _pending.pop(c, None)
         _pending[code] = exp
-    url = f"{base_url()}/m/pair?code={code}"
+    # The code rides in the URL FRAGMENT: browsers never send a fragment over
+    # the network, so nothing secret crosses plain HTTP. The start page hands
+    # it to the HTTPS pairing page, which is where it is first transmitted.
+    url = f"{base_url()}/m/start#{code}"
     return {"code": code, "url": url, "expires_in": PAIR_TTL_S, "qr_png": _qr_svg(url)}
 
 
@@ -161,6 +166,7 @@ def redeem_pairing_code(code: str, device_name: str) -> Optional[str]:
         "id": secrets.token_hex(4),
         "name": (device_name or "Phone")[:80],
         "hash": _hash(token),
+        "secure": True,                      # key issued over HTTPS only
         "created": datetime.now().isoformat(timespec="seconds"),
         "last_seen": datetime.now().isoformat(timespec="seconds"),
     })
@@ -178,6 +184,8 @@ def verify_token(token: Optional[str]) -> Optional[dict]:
     h = _hash(token)
     cfg = appconfig.load()
     for d in cfg.get("mobile_devices") or []:
+        if not d.get("secure"):
+            continue          # paired before pairing was encrypted: key may have been seen; pair again
         if secrets.compare_digest(d.get("hash", ""), h):
             now = time.time()
             if now - _last_seen_write.get(d["id"], 0) > 60:
@@ -192,7 +200,7 @@ def verify_token(token: Optional[str]) -> Optional[dict]:
 
 
 def list_devices() -> list[dict]:
-    return [{k: v for k, v in d.items() if k != "hash"}
+    return [{**{k: v for k, v in d.items() if k != "hash"}, "stale": not d.get("secure")}
             for d in (appconfig.load().get("mobile_devices") or [])]
 
 
@@ -394,8 +402,8 @@ def apply(fastapi_app) -> None:
     computers are HTTPS-only, so sharing needs just the HTTPS listener."""
     global _server, _server_thread, _https_server, _https_thread
     from timescribe import peers
-    want_http = enabled()
-    want_https = (enabled() and https_enabled()) or peers.sharing_enabled()
+    want_http = enabled()                 # bootstrap page + certificate download only
+    want_https = enabled() or peers.sharing_enabled()
     if listening() and (not want_http or _server.config.port != port()):
         _stop(_server, _server_thread)
         _server = _server_thread = None
@@ -406,6 +414,17 @@ def apply(fastapi_app) -> None:
         _https_server = _https_thread = None
     if want_https:
         start_https_listener(fastapi_app)
+
+
+def ca_fingerprint() -> str:
+    """Short, comparable form of the CA's SHA-256 fingerprint, e.g.
+    'A1B2 C3D4 E5F6 0718'. Shown on the PC and on the phone's setup page."""
+    import ssl
+    pem = ca_pem()
+    if not pem:
+        return ""
+    h = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest().upper()[:16]
+    return " ".join(h[i:i + 4] for i in range(0, 16, 4))
 
 
 def ca_pem() -> Optional[str]:
@@ -428,7 +447,7 @@ def _fw_query() -> Optional[bool]:
     """True only if every port the listeners use is covered."""
     from timescribe import peers
     ports = ([port()] if enabled() else []) + (
-        [https_port()] if ((enabled() and https_enabled()) or peers.sharing_enabled()) else [])
+        [https_port()] if (enabled() or peers.sharing_enabled()) else [])
     if not ports:
         return True
     results = [_fw_query_port(p) for p in ports]
