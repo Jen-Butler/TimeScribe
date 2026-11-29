@@ -163,6 +163,9 @@ def verify(token: Optional[str]) -> Optional[dict]:
     cfg = appconfig.load()
     for c in cfg.get("peer_clients") or []:
         if secrets.compare_digest(c.get("hash", ""), h):
+            from timescribe import mobile as _m
+            if _m.idle_expired(c):
+                return None
             now = time.time()
             if now - _last_seen_write.get(c["id"], 0) > 300:
                 _last_seen_write[c["id"]] = now
@@ -181,7 +184,8 @@ def verify(token: Optional[str]) -> Optional[dict]:
 
 
 def list_clients() -> list:
-    return [{k: v for k, v in c.items() if k != "hash"}
+    from timescribe import mobile as _m
+    return [{**{k: v for k, v in c.items() if k != "hash"}, "expired": _m.idle_expired(c)}
             for c in (appconfig.load().get("peer_clients") or [])]
 
 

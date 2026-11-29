@@ -303,6 +303,7 @@ def mobile_info():
         "url": _mobile.base_url() + "/m",
         "firewall_rule": _mobile.firewall_rule_exists(),
         "ca_fingerprint": _mobile.ca_fingerprint() if _mobile.enabled() else "",
+        "ca_constrained": _mobile.ca_constrained(),
         "devices": _mobile.list_devices(),
     }
 
@@ -436,6 +437,14 @@ def peers_unlink(body: _PeerId):
 @app.post("/api/peers/revoke")
 def peers_revoke(body: _PeerId):
     return {"ok": _peers.revoke_client(body.id)}
+
+
+@app.post("/api/mobile/ca/replace")
+def mobile_ca_replace():
+    """Mint a new, name-restricted certificate authority for this PC."""
+    if not _mobile.replace_ca(app):
+        raise HTTPException(500, "Could not create the new certificate; see Logs")
+    return {"ok": True, "fingerprint": _mobile.ca_fingerprint()}
 
 
 @app.post("/api/mobile/pair")
@@ -2132,6 +2141,15 @@ def update_apply():
     _, dirty, _ = _git(["status", "--porcelain"], repo)
     if dirty.strip():
         raise HTTPException(409, "Local changes present — resolve them before updating.")
+    # Only ever update from the official repository, over an authenticated
+    # transport. A rewritten remote would otherwise be pulled and executed.
+    import re as _re
+    _, origin, _ = _git(["remote", "get-url", "origin"], repo)
+    if not _re.fullmatch(r"(https://github\.com/|git@github\.com:)Jen-Butler/timescribe(\.git)?/?", origin.strip(), _re.I):
+        raise HTTPException(409, f"Update refused: this copy's update source is {origin.strip()!r}, "
+                                 "not the official TimeScribe repository.")
+    if branch not in ("main", "dev"):
+        raise HTTPException(409, f"Update refused: on branch {branch!r}; in-app updates only follow main or dev.")
     rc, out, err = _git(["pull", "--ff-only", "origin", branch], repo, timeout=120)
     if rc != 0:
         raise HTTPException(502, f"git pull failed: {err or out}")

@@ -30,6 +30,16 @@ from timescribe import appconfig
 COOKIE = "ts_device"
 PAIR_TTL_S = 600            # a pairing code lives 10 minutes
 TOKEN_MAX_AGE_S = 365 * 24 * 3600
+IDLE_EXPIRY_DAYS = 90        # a phone key unused this long stops working
+
+
+def idle_expired(rec: dict) -> bool:
+    """True when a device/computer key has not been used for IDLE_EXPIRY_DAYS."""
+    try:
+        seen = datetime.fromisoformat(rec.get("last_seen") or rec.get("created") or "")
+    except ValueError:
+        return False
+    return (datetime.now() - seen).days >= IDLE_EXPIRY_DAYS
 
 _pending: dict[str, float] = {}          # code -> expiry epoch
 _lock = threading.Lock()
@@ -187,6 +197,8 @@ def verify_token(token: Optional[str]) -> Optional[dict]:
         if not d.get("secure"):
             continue          # paired before pairing was encrypted: key may have been seen; pair again
         if secrets.compare_digest(d.get("hash", ""), h):
+            if idle_expired(d):
+                return None
             now = time.time()
             if now - _last_seen_write.get(d["id"], 0) > 60:
                 _last_seen_write[d["id"]] = now
@@ -205,7 +217,8 @@ def verify_token(token: Optional[str]) -> Optional[dict]:
 
 
 def list_devices() -> list[dict]:
-    return [{**{k: v for k, v in d.items() if k != "hash"}, "stale": not d.get("secure")}
+    return [{**{k: v for k, v in d.items() if k != "hash"}, "stale": not d.get("secure"),
+             "expired": idle_expired(d)}
             for d in (appconfig.load().get("mobile_devices") or [])]
 
 
@@ -238,6 +251,84 @@ def _cert_dir():
 
 def ca_cert_path():
     return _cert_dir() / "TimeScribe-CA.crt"
+
+
+_PRIVATE_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+                 "100.64.0.0/10", "127.0.0.0/8")
+
+
+def _permitted_names(x509, _ip) -> list:
+    host = socket.gethostname()
+    return ([x509.DNSName(host), x509.DNSName(f"{host}.local"), x509.DNSName("localhost")]
+            + [x509.IPAddress(_ip.ip_network(n)) for n in _PRIVATE_NETS])
+
+
+def _within_constraints(x509, ca, sans: list) -> list:
+    """Drop SANs the CA's name constraints don't permit (e.g. after the PC
+    was renamed): one out-of-bounds name would invalidate the whole
+    certificate. An unconstrained (older) CA permits everything."""
+    try:
+        nc = ca.extensions.get_extension_for_class(x509.NameConstraints).value
+    except x509.ExtensionNotFound:
+        return sans
+    dns = [g.value.lower() for g in (nc.permitted_subtrees or []) if isinstance(g, x509.DNSName)]
+    nets = [g.value for g in (nc.permitted_subtrees or []) if isinstance(g, x509.IPAddress)]
+    out = []
+    for s in sans:
+        if isinstance(s, x509.DNSName):
+            v = s.value.lower()
+            if any(v == d or v.endswith("." + d) for d in dns):
+                out.append(s)
+        elif isinstance(s, x509.IPAddress):
+            if any(s.value.version == n.version and s.value in n for n in nets):
+                out.append(s)
+    return out
+
+
+def ca_constrained() -> Optional[bool]:
+    """Whether this PC's CA is restricted to its own names/private addresses
+    (None if there is no CA yet)."""
+    try:
+        from cryptography import x509
+        p = ca_cert_path()
+        if not p.exists():
+            return None
+        ca = x509.load_pem_x509_certificate(p.read_bytes())
+        try:
+            ca.extensions.get_extension_for_class(x509.NameConstraints)
+            return True
+        except x509.ExtensionNotFound:
+            return False
+    except Exception:
+        return None
+
+
+def replace_ca(fastapi_app) -> bool:
+    """Throw away the CA and server certificate and mint new ones. Every
+    phone must install the new certificate and pair again; every computer
+    that reads this PC must link again."""
+    global _https_server, _https_thread
+    d = _cert_dir()
+    if https_listening():
+        _stop(_https_server, _https_thread)
+        _https_server = _https_thread = None
+    try:
+        appconfig.delete_secret("mobile_ca_key")
+    except Exception:
+        pass
+    for n in ("ca.key", "TimeScribe-CA.crt", "server.key", "server.crt"):
+        try:
+            (d / n).unlink()
+        except OSError:
+            pass
+    cfg = appconfig.load()
+    cfg["mobile_devices"] = []          # their trust in this PC is gone with the old CA
+    cfg["peer_clients"] = []
+    appconfig.save(cfg)
+    ok = ensure_certs() is not None
+    apply(fastapi_app)
+    print("[mobile] certificate authority replaced; phones and linked computers must be set up again")
+    return ok
 
 
 def ensure_certs() -> Optional[tuple]:
@@ -301,6 +392,11 @@ def ensure_certs() -> Optional[tuple]:
               .not_valid_before(now - _dt.timedelta(days=1))
               .not_valid_after(now + _dt.timedelta(days=3650))
               .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+              # Phones install this CA as a trusted root. Restrict what it can
+              # ever vouch for to this PC's own names and private addresses,
+              # so even a stolen key cannot impersonate a real web site.
+              .add_extension(x509.NameConstraints(permitted_subtrees=_permitted_names(x509, _ip),
+                                                  excluded_subtrees=None), critical=True)
               .add_extension(x509.KeyUsage(digital_signature=True, key_cert_sign=True, crl_sign=True,
                                            content_commitment=False, key_encipherment=False,
                                            data_encipherment=False, key_agreement=False,
@@ -342,6 +438,7 @@ def ensure_certs() -> Optional[tuple]:
         host = socket.gethostname()
         sans = [x509.IPAddress(_ip.ip_address(ip)), x509.DNSName(host), x509.DNSName(f"{host}.local"),
                 x509.DNSName("localhost"), x509.IPAddress(_ip.ip_address("127.0.0.1"))]
+        sans = _within_constraints(x509, ca, sans)      # never issue a name the CA may not sign
         cert = (x509.CertificateBuilder()
                 .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"TimeScribe {ip}")]))
                 .issuer_name(ca.subject).public_key(key.public_key())

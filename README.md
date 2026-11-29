@@ -360,6 +360,13 @@ folder exclusion while developing. Code-sign before distributing broadly.
 - The certificate authority's private key is kept in Windows Credential
   Manager, not on disk. The ActivityWatch download is checked against its
   published SHA-256 before it is installed.
+- A new install's certificate authority is restricted (name constraints) to
+  this PC's own names and private network addresses, so it cannot vouch for
+  any real web site even though phones install it as trusted. An older,
+  unrestricted one can be replaced from Settings › Mobile.
+- Phone and linked-computer keys stop working after 90 days without use.
+- In-app updates only pull from the official repository (main or dev).
+- The dashboard loads nothing from the internet; its fonts are bundled.
 - There is no login on the dashboard itself: any program running as you on
   this PC can use it. TimeScribe is a single-user tool; do not run it on a
   shared or multi-user machine.
