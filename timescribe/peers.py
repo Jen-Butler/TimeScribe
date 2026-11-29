@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 import socket
 import ssl
@@ -51,6 +52,13 @@ _down_until: dict = {}              # linked id -> ts (skip an unreachable PC br
 
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _clean_text(v, limit: int) -> str:
+    """A linked computer's strings are untrusted: one line, no control
+    characters, bounded length."""
+    s = "" if v is None else str(v)
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", s).strip()[:limit]
 
 
 def my_name() -> str:
@@ -158,9 +166,14 @@ def verify(token: Optional[str]) -> Optional[dict]:
             now = time.time()
             if now - _last_seen_write.get(c["id"], 0) > 300:
                 _last_seen_write[c["id"]] = now
-                c["last_seen"] = datetime.now().isoformat(timespec="seconds")
+                stamp, cid = datetime.now().isoformat(timespec="seconds"), c["id"]
+
+                def _touch(x):
+                    for y in x.get("peer_clients") or []:
+                        if y.get("id") == cid:
+                            y["last_seen"] = stamp
                 try:
-                    appconfig.save(cfg)
+                    appconfig.update(_touch)
                 except Exception:
                     pass
             return c
@@ -271,10 +284,22 @@ def link(address: str, code: str) -> dict:
     pid = secrets.token_hex(4)
     appconfig.set_secret(_secret_name(pid), data["token"])
     cfg = appconfig.load()
-    old = [p for p in (cfg.get("linked_computers") or []) if p.get("name") == data.get("name")]
-    items = [p for p in (cfg.get("linked_computers") or []) if p.get("name") != data.get("name")]
-    items.append({"id": pid, "name": data.get("name") or host, "host": host, "port": port,
-                  "hostname": data.get("hostname") or "", "ca_pem": ca_pem,
+    # The other PC's identity is its certificate, not the name it reports.
+    def _same(p):
+        try:
+            return _fp(p.get("ca_pem") or "") == fp
+        except Exception:
+            return False
+    old = [p for p in (cfg.get("linked_computers") or []) if _same(p)]
+    items = [p for p in (cfg.get("linked_computers") or []) if not _same(p)]
+    name = _clean_text(data.get("name"), 60) or host
+    if any(p.get("name") == name for p in items):          # a different PC already uses that name
+        name = f"{name} ({host})"
+    hn = str(data.get("hostname") or "")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,62}", hn):
+        hn = ""
+    items.append({"id": pid, "name": name, "host": host, "port": port,
+                  "hostname": hn, "ca_pem": ca_pem,
                   "added": datetime.now().isoformat(timespec="seconds")})
     cfg["linked_computers"] = items
     appconfig.save(cfg)
@@ -325,10 +350,15 @@ def _remember_host(pid: str, host: str) -> None:
         print(f"[peers] could not remember new address: {exc}")
 
 
+MAX_JSON_BYTES = 30 * 1024 * 1024        # a full day of activity is a few MB
+MAX_FILE_BYTES = 25 * 1024 * 1024        # one screenshot
+
+
 def request(p: dict, path: str, params: Optional[dict] = None, timeout: float = 20.0,
             raw: bool = False):
-    """GET from a linked computer. Returns parsed JSON (or the httpx response
-    when raw=True), or None when it is unreachable / refuses."""
+    """GET from a linked computer. Returns parsed JSON (or the body bytes
+    when raw=True), or None when it is unreachable, refuses, or sends
+    something oversized or unparseable."""
     pid = p["id"]
     if _down_until.get(pid, 0) > time.time():
         return None
@@ -343,10 +373,17 @@ def request(p: dict, path: str, params: Optional[dict] = None, timeout: float = 
     err = "unreachable"
     for host in _hosts(p):
         try:
-            r = httpx.get(f"https://{host}:{p.get('port', 8772)}{path}", params=params,
-                          headers={HEADER: token}, trust_env=False,
-                          verify=_pinned_ctx(p["ca_pem"]),
-                          timeout=httpx.Timeout(timeout, connect=2.5))
+            cap = MAX_FILE_BYTES if raw else MAX_JSON_BYTES
+            with httpx.stream("GET", f"https://{host}:{p.get('port', 8772)}{path}", params=params,
+                              headers={HEADER: token}, trust_env=False,
+                              verify=_pinned_ctx(p["ca_pem"]),
+                              timeout=httpx.Timeout(timeout, connect=2.5)) as r:
+                status_code, body = r.status_code, bytearray()
+                if status_code == 200:
+                    for chunk in r.iter_bytes(1 << 16):
+                        body += chunk
+                        if len(body) > cap:
+                            raise ValueError("response too large")
         except httpx.ConnectError as exc:
             # A certificate we don't accept also lands here: never fall through to it.
             cause = repr(getattr(exc, "__cause__", "") or exc)
@@ -358,13 +395,28 @@ def request(p: dict, path: str, params: Optional[dict] = None, timeout: float = 
         except httpx.HTTPError as exc:
             err = f"unreachable ({type(exc).__name__})"
             continue
-        if r.status_code == 200:
+        except ValueError as exc:
+            err = str(exc)
+            break
+        if status_code == 200:
+            if raw:
+                out = bytes(body)
+            else:
+                try:
+                    import json as _json
+                    out = _json.loads(bytes(body))
+                    if not isinstance(out, dict):
+                        raise ValueError("not an object")
+                except ValueError:
+                    err = "sent data this PC could not read"
+                    break
             _status[pid] = {"online": True, "error": "", "at": time.time()}
             if host != p.get("host"):
                 _remember_host(pid, host)
-            return r if raw else r.json()
+            return out
         err = {401: "this PC's link was revoked there; link it again",
-               403: "sharing is turned off on that computer"}.get(r.status_code, f"error {r.status_code}")
+               403: "sharing is turned off on that computer",
+               426: "that computer needs updating"}.get(status_code, f"error {status_code}")
         break
     _status[pid] = {"online": False, "error": err, "at": time.time()}
     _down_until[pid] = time.time() + 45          # don't stall every view while it's off

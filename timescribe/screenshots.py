@@ -147,6 +147,38 @@ def _exe_for_pid(pid: int) -> str:
     return ""
 
 
+def _active_monitor_box() -> Optional[Tuple[int, int, int, int]]:
+    """(left, top, right, bottom) of the monitor showing the focused window,
+    in virtual-desktop coordinates; None if it can't be determined (then the
+    caller captures every screen, as before)."""
+    if not _IS_WIN:
+        return None
+    try:
+        from ctypes import wintypes
+
+        class _MI(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+        _user32.MonitorFromWindow.restype = ctypes.c_void_p
+        _user32.MonitorFromWindow.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        _user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MI)]
+        _user32.GetForegroundWindow.restype = ctypes.c_void_p
+        hwnd = _user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        mon = _user32.MonitorFromWindow(hwnd, 2)          # MONITOR_DEFAULTTONEAREST
+        mi = _MI()
+        mi.cbSize = ctypes.sizeof(_MI)
+        if not mon or not _user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            return None
+        r = mi.rcMonitor
+        if r.right - r.left < 200 or r.bottom - r.top < 200:
+            return None
+        return (r.left, r.top, r.right, r.bottom)
+    except Exception:
+        return None
+
+
 def foreground() -> Tuple[str, str]:
     """(exe name, window title) of the currently focused window."""
     if not _IS_WIN:
@@ -191,7 +223,15 @@ def capture(app: str, title: str, reason: str) -> Optional[dict]:
     cfg = appconfig.load()
     max_w = int(cfg.get("screenshots_max_width", 0) or 0)   # 0 = full resolution
     quality = int(cfg.get("screenshots_quality", 80))
-    img = ImageGrab.grab(all_screens=True)
+    box = _active_monitor_box() if str(cfg.get("screenshots_scope", "all")) == "active" else None
+    img = None
+    if box:
+        try:
+            img = ImageGrab.grab(bbox=box, all_screens=True)
+        except Exception:
+            img = None
+    if img is None:
+        img = ImageGrab.grab(all_screens=True)
     if max_w and img.width > max_w:
         from PIL import Image
         img = img.resize((max_w, int(img.height * max_w / img.width)), Image.LANCZOS)

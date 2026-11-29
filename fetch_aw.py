@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 
 PINNED = "v0.14.3"
+SHA256 = {"v0.14.3": "f86fb8b226103d412d64c71a781817775180e71cd27a79481a0e4653d2da18c3"}
 
 
 def main():
@@ -32,6 +33,13 @@ def main():
         buf = io.BytesIO()
         for chunk in r.iter_bytes():
             buf.write(chunk)
+    import hashlib
+    want = SHA256.get(version)
+    got = hashlib.sha256(buf.getvalue()).hexdigest()
+    if want and got != want:
+        raise SystemExit(f"Checksum mismatch for {version}: got {got}, expected {want}. Nothing installed.")
+    if not want:
+        print(f"WARNING: no pinned checksum for {version}; downloaded file sha256 = {got}")
     print("Extracting...")
     dest.mkdir(exist_ok=True)
     with zipfile.ZipFile(buf) as z:

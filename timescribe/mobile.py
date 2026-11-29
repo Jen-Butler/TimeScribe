@@ -190,9 +190,14 @@ def verify_token(token: Optional[str]) -> Optional[dict]:
             now = time.time()
             if now - _last_seen_write.get(d["id"], 0) > 60:
                 _last_seen_write[d["id"]] = now
-                d["last_seen"] = datetime.now().isoformat(timespec="seconds")
+                stamp, did = datetime.now().isoformat(timespec="seconds"), d["id"]
+
+                def _touch(c):
+                    for x in c.get("mobile_devices") or []:
+                        if x.get("id") == did:      # still paired (not revoked meanwhile)
+                            x["last_seen"] = stamp
                 try:
-                    appconfig.save(cfg)
+                    appconfig.update(_touch)
                 except Exception:
                     pass
             return d
@@ -259,8 +264,35 @@ def ensure_certs() -> Optional[tuple]:
                                            serialization.PrivateFormat.PKCS8,
                                            serialization.NoEncryption()))
 
+    def _ca_key_pem() -> Optional[bytes]:
+        """The CA private key. Kept in Windows Credential Manager, not on
+        disk: phones install this CA as a trusted root, so the key must not
+        sit in a plain file. A key file from an older version is moved in."""
+        try:
+            v = appconfig.get_secret("mobile_ca_key")
+        except Exception:
+            v = None
+        if v:
+            if ca_key_p.exists():
+                try:
+                    ca_key_p.unlink()
+                except OSError:
+                    pass
+            return v.encode("ascii")
+        if ca_key_p.exists():
+            pem = ca_key_p.read_bytes()
+            try:
+                appconfig.set_secret("mobile_ca_key", pem.decode("ascii"))
+                if appconfig.get_secret("mobile_ca_key") == pem.decode("ascii"):
+                    ca_key_p.unlink()
+                    print("[mobile] moved the CA private key into the credential store")
+            except Exception as exc:
+                print(f"[mobile] CA key stays on disk (credential store unavailable: {exc})")
+            return pem
+        return None
+
     # CA (10 years)
-    if not (ca_key_p.exists() and ca_crt_p.exists()):
+    if not (ca_crt_p.exists() and _ca_key_pem()):
         ca_key = ec.generate_private_key(ec.SECP256R1())
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"TimeScribe Local CA ({socket.gethostname()})"),
                           x509.NameAttribute(NameOID.ORGANIZATION_NAME, "TimeScribe")])
@@ -275,13 +307,21 @@ def ensure_certs() -> Optional[tuple]:
                                            encipher_only=False, decipher_only=False), critical=True)
               .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
               .sign(ca_key, hashes.SHA256()))
-        _write_key(ca_key_p, ca_key)
+        _pem = ca_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                    serialization.NoEncryption())
+        try:
+            appconfig.set_secret("mobile_ca_key", _pem.decode("ascii"))
+            if appconfig.get_secret("mobile_ca_key") != _pem.decode("ascii"):
+                raise RuntimeError("read-back mismatch")
+        except Exception as exc:
+            print(f"[mobile] CA key kept on disk (credential store unavailable: {exc})")
+            _write_key(ca_key_p, ca_key)
         ca_crt_p.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
         print("[mobile] created local CA")
         for p_ in (sv_key_p, sv_crt_p):
             if p_.exists():
                 p_.unlink()
-    ca_key = serialization.load_pem_private_key(ca_key_p.read_bytes(), password=None)
+    ca_key = serialization.load_pem_private_key(_ca_key_pem(), password=None)
     ca = x509.load_pem_x509_certificate(ca_crt_p.read_bytes())
 
     # Server cert: must name the current LAN IP; iOS caps TLS leaf validity

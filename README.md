@@ -197,7 +197,8 @@ same way a phone does. Linking can be done in both directions.
 
 **Settings › Screenshots** turns on a local recorder: a capture when you
 switch windows and at a set interval while you are active (not while idle or
-locked). Images stay on the PC, are never uploaded or sent to Halo or the AI,
+locked). You can capture every monitor or only the one with the window you
+are working in. Images stay on the PC, are never uploaded or sent to Halo or the AI,
 and are deleted after the retention period (default 14 days). You can exclude
 apps, pause, or purge at any time.
 
@@ -353,9 +354,17 @@ folder exclusion while developing. Code-sign before distributing broadly.
   credential is never presented to a different host. The address must be
   https.
 - Notes are sent to Halo as escaped text, and request bodies are not logged.
+- A linked computer's data is treated as untrusted: it is size-capped,
+  reduced to the fields TimeScribe uses, and coerced to single-line text,
+  numbers and in-range times before it reaches the views or the AI.
+- The certificate authority's private key is kept in Windows Credential
+  Manager, not on disk. The ActivityWatch download is checked against its
+  published SHA-256 before it is installed.
+- There is no login on the dashboard itself: any program running as you on
+  this PC can use it. TimeScribe is a single-user tool; do not run it on a
+  shared or multi-user machine.
 - Wrong pairing or link codes are limited: 5 from one address blocks that
-  address for 15 minutes; 25 overall pauses pairing for 10 minutes and
-  cancels outstanding codes.
+  address for 15 minutes; 25 overall pauses pairing for 10 minutes.
 - With phone access on, two extra listeners accept connections from private
   network addresses only. A request must carry a paired device's key and may
   only reach the review endpoints; settings, secrets, logs, updates, and

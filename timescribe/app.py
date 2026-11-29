@@ -215,7 +215,16 @@ def _setup_frozen_logging():
     from platformdirs import user_data_dir
     log_dir = Path(user_data_dir("timescribe")) / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_file = open(log_dir / "app.log", "a", encoding="utf-8", buffering=1)
+    lp = log_dir / "app.log"
+    try:                                   # keep one previous file; never grow without bound
+        if lp.exists() and lp.stat().st_size > 5 * 1024 * 1024:
+            old = log_dir / "app.log.1"
+            if old.exists():
+                old.unlink()
+            lp.rename(old)
+    except OSError:
+        pass
+    log_file = open(lp, "a", encoding="utf-8", buffering=1)
     sys.stdout = _Tee(log_file, sys.__stdout__)
     sys.stderr = _Tee(log_file, sys.__stderr__)
     from datetime import datetime

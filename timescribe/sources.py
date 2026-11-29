@@ -54,25 +54,77 @@ def _peer_data(p: dict, since: datetime, until: datetime) -> Optional[dict]:
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < 45:
         return hit[1]
-    raw = peers.request(p, "/api/peer/activity",
-                        {"since": since.isoformat(timespec="seconds"),
-                         "until": until.isoformat(timespec="seconds")})
+    try:
+        raw = peers.request(p, "/api/peer/activity",
+                            {"since": since.isoformat(timespec="seconds"),
+                             "until": until.isoformat(timespec="seconds")})
+    except Exception as exc:
+        print(f"[sources] {p['name']} unavailable: {exc!r}")
+        raw = None
     data = None
     if raw is not None:
-        f = datetime.fromisoformat
         try:
-            data = {
-                "name": p["name"],
-                "visits": [{**v, "time": f(v["time"]), "computer": p["name"]} for v in raw.get("visits", [])],
-                "windows": [{**w, "time": f(w["time"]), "computer": p["name"]} for w in raw.get("windows", [])],
-                "afk": [(f(a["start"]), f(a["end"])) for a in raw.get("afk", [])],
-            }
-        except (KeyError, ValueError, TypeError) as exc:
-            print(f"[sources] bad data from {p['name']}: {exc}")
+            data = _validate(raw, p["name"], since, until)
+        except Exception as exc:
+            print(f"[sources] ignoring unreadable data from {p['name']}: {exc!r}")
     if len(_cache) > 40:
         _cache.clear()
     _cache[key] = (time.time(), data)
     return data
+
+
+MAX_ROWS = 20000
+
+
+def _when(v, lo: datetime, hi: datetime) -> Optional[datetime]:
+    """A naive local time inside the requested window, else None."""
+    t = datetime.fromisoformat(str(v))
+    if t.tzinfo is not None:
+        t = t.astimezone().replace(tzinfo=None)
+    pad = timedelta(hours=1)
+    return t if lo - pad <= t <= hi + pad else None
+
+
+def _validate(raw: dict, name: str, since: datetime, until: datetime) -> dict:
+    """A linked computer is a data source we don't control. Keep only the
+    fields we use, as the types we expect: single-line bounded strings (so a
+    title can't forge extra feed lines), numeric durations, in-window times."""
+    c = peers._clean_text
+    visits, wins, afk = [], [], []
+    for v in list(raw.get("visits") or [])[:MAX_ROWS]:
+        try:
+            t = _when(v["time"], since, until)
+            if t is None:
+                continue
+            url = c(v.get("url"), 2000)
+            visits.append({"time": t, "url": url if url.lower().startswith(("http://", "https://")) else "",
+                           "title": c(v.get("title"), 300), "domain": c(v.get("domain"), 200),
+                           "profile": c(v.get("profile"), 80), "browser": c(v.get("browser"), 40),
+                           "browser_key": c(v.get("browser_key"), 40),
+                           "profile_folder": c(v.get("profile_folder"), 80), "computer": name})
+        except (KeyError, ValueError, TypeError):
+            continue
+    for w in list(raw.get("windows") or [])[:MAX_ROWS]:
+        try:
+            t = _when(w["time"], since, until)
+            dur = float(w.get("duration_s") or 0)
+            if t is None or not (0 <= dur <= 86400):
+                continue
+            wins.append({"time": t, "duration_s": dur, "app": c(w.get("app"), 80),
+                         "title": c(w.get("title"), 300), "computer": name})
+        except (KeyError, ValueError, TypeError):
+            continue
+    for a in list(raw.get("afk") or [])[:MAX_ROWS]:
+        try:
+            s_, e_ = _when(a["start"], since, until), _when(a["end"], since, until)
+            if s_ is not None and e_ is not None and e_ > s_:
+                afk.append((s_, e_))
+        except (KeyError, ValueError, TypeError):
+            continue
+    visits.sort(key=lambda x: x["time"])
+    wins.sort(key=lambda x: x["time"])
+    afk.sort()
+    return {"name": name, "visits": visits, "windows": wins, "afk": afk}
 
 
 def _remote(since: datetime, until: datetime) -> List[dict]:

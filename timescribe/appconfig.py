@@ -4,6 +4,8 @@ never into this file.
 """
 from __future__ import annotations
 import json
+import os
+import threading
 from pathlib import Path
 from typing import Any, Dict
 
@@ -112,6 +114,7 @@ DEFAULTS: Dict[str, Any] = {
     "screenshots_max_width": 0,           # 0 = full resolution (retention keeps disk bounded)
     "screenshots_quality": 80,            # JPEG quality
     "screenshots_idle_skip_s": 60,        # no input this long -> skip capture
+    "screenshots_scope": "all",           # "all" screens | "active" = monitor with the focused window
     "screenshots_exclude_apps": [],       # exe names never to capture
 }
 
@@ -131,12 +134,39 @@ def load() -> Dict[str, Any]:
     return cfg
 
 
+_lock = threading.RLock()
+
+
 def save(cfg: Dict[str, Any]) -> None:
+    """Atomic (temp file + replace) and serialised, so a crash or two
+    threads saving at once can never leave a half-written settings file."""
     p = _path()
     p.parent.mkdir(parents=True, exist_ok=True)
     # Never persist secrets even if a caller sneaks one in
     clean = {k: v for k, v in cfg.items() if "api_key" not in k}
-    p.write_text(json.dumps(clean, indent=2), encoding="utf-8")
+    data = json.dumps(clean, indent=2)
+    with _lock:
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(data, encoding="utf-8")
+            os.replace(tmp, p)
+        except OSError:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            p.write_text(data, encoding="utf-8")       # e.g. file held open by AV: fall back
+
+
+def update(fn) -> Dict[str, Any]:
+    """Read-modify-write under the lock: fn(cfg) edits the freshly loaded
+    settings in place. Use for small background writes (last-seen stamps) so
+    they can never write back a stale copy over a change made meanwhile."""
+    with _lock:
+        cfg = load()
+        fn(cfg)
+        save(cfg)
+        return cfg
 
 
 def set_secret(name: str, value: str) -> None:

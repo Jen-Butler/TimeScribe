@@ -216,8 +216,7 @@ def mobile_pair(body: _PhonePair, request: Request):
         raise HTTPException(429, "Too many wrong codes. Wait 15 minutes, then get a new code on the PC.")
     token = _mobile.redeem_pairing_code(body.code, name)
     if not token:
-        if _guard.pair_failed(ip):
-            _mobile.cancel_pending(); _peers.cancel_pending()
+        _guard.pair_failed(ip)
         raise HTTPException(400, "That code is wrong or has expired.")
     _guard.pair_succeeded(ip)
     resp = _Resp('{"ok":true}', media_type="application/json")
@@ -338,8 +337,7 @@ def peer_pair(body: _PeerPair, request: Request):
         raise HTTPException(429, "Too many wrong codes; try again later")
     r = _peers.redeem_proof(body.nonce, body.proof, body.name or "Computer", _mobile.ca_pem() or "")
     if r is None:
-        if _guard.pair_failed(ip):
-            _mobile.cancel_pending(); _peers.cancel_pending()
+        _guard.pair_failed(ip)
         raise HTTPException(400, "Unknown or expired code")
     _guard.pair_succeeded(ip)
     return {**r, "hostname": socket.gethostname()}
@@ -550,6 +548,7 @@ class ConfigUpdate(BaseModel):
     screenshots_quality: Optional[int] = None
     screenshots_retention_days: Optional[int] = None
     screenshots_exclude_apps: Optional[list] = None
+    screenshots_scope: Optional[str] = None      # "all" | "active" (monitor with the focused window)
 
 
 class SecretUpdate(BaseModel):
@@ -1064,6 +1063,11 @@ def audit_chargerates(days: int = 90):
 
 # ---------- Local screenshot recorder ----------
 
+import re as _re_mod
+_re_shot = _re_mod.compile(r"[A-Za-z0-9_.-]{1,120}\.jpg")
+_re_hms = _re_mod.compile(r"\d{2}:\d{2}:\d{2}")
+
+
 @app.get("/api/screenshots")
 def screenshots_list(day: str = None):
     """The day's screenshot index (time, file, app, title) plus recorder
@@ -1077,10 +1081,18 @@ def screenshots_list(day: str = None):
         items = [{**it, "computer": me} for it in items]
         for p in linked:
             r = _peers.request(p, "/api/peer/screenshots", {"day": target.isoformat()})
-            for it in (r or {}).get("items", []):
-                if it.get("file"):
-                    items.append({**it, "file": f"@{p['id']}@{it['file']}", "computer": p["name"],
-                                  "app": f"{it.get('app') or ''} @{p['name']}".strip()})
+            ct = _peers._clean_text
+            for it in list((r or {}).get("items") or [])[:5000]:
+                try:
+                    fn, tt = ct(it.get("file"), 120), ct(it.get("t"), 8)
+                    if not _re_shot.fullmatch(fn) or not _re_hms.fullmatch(tt):
+                        continue
+                    items.append({"t": tt, "min": float(it.get("min") or 0), "file": f"@{p['id']}@{fn}",
+                                  "title": ct(it.get("title"), 200), "reason": ct(it.get("reason"), 20),
+                                  "bytes": int(it.get("bytes") or 0), "computer": p["name"],
+                                  "app": f"{ct(it.get('app'), 80)} @{p['name']}".strip()})
+                except (TypeError, ValueError, AttributeError):
+                    continue
         items.sort(key=lambda it: str(it.get("time") or it.get("t") or ""))
     return {"day": target.isoformat(), "items": items, "status": _shots.status()}
 
@@ -1097,9 +1109,9 @@ def screenshots_file(day: str, name: str):
         peer = next((x for x in _peers.linked() if x["id"] == pid), None)
         r = _peers.request(peer, "/api/peer/screenshots/file",
                            {"day": target.isoformat(), "name": rname}, raw=True) if peer else None
-        if r is None:
+        if r is None or not _re_shot.fullmatch(rname) or r[:3] != b"\xff\xd8\xff":   # JPEG only
             return Response(status_code=404)
-        return Response(content=r.content, media_type="image/jpeg",
+        return Response(content=r, media_type="image/jpeg",
                         headers={"Cache-Control": "private, max-age=86400"})
     p = _shots.file_path(target, name)
     if p is None:
@@ -1942,8 +1954,13 @@ def timeline(day: str = None):
     except Exception as exc:
         print(f"[timeline] history read failed: {exc}")
         visits = []
-    windows = _src.windows(since, until)
-    afk = _src.inactivity(since, until)
+    try:
+        windows = _src.windows(since, until)
+        afk = _src.inactivity(since, until)
+    except Exception as exc:                       # a linked PC must never break this view
+        print(f"[timeline] merged read failed, showing this PC only: {exc!r}")
+        windows = _aw.get_window_events(since, until)
+        afk = _aw.get_inactivity_periods(since, until)
 
     win_out = []
     for w in windows:

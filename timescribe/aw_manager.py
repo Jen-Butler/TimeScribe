@@ -237,6 +237,30 @@ def _rename_retry(src: Path, dst: Path, seconds: int = 20) -> None:
             time.sleep(1.0)
 
 
+# SHA-256 of the official Windows zip per release (from the release's own
+# asset digest on GitHub). A version not listed here is looked up from the
+# GitHub API at update time; with no digest at all the update is refused.
+AW_SHA256 = {
+    "v0.14.3": "f86fb8b226103d412d64c71a781817775180e71cd27a79481a0e4653d2da18c3",
+}
+
+
+def _expected_sha256(version: str) -> Optional[str]:
+    if version in AW_SHA256:
+        return AW_SHA256[version]
+    try:
+        r = httpx.get(f"https://api.github.com/repos/ActivityWatch/activitywatch/releases/tags/{version}",
+                      timeout=10, follow_redirects=True, headers={"Accept": "application/vnd.github+json"})
+        want = f"activitywatch-{version}-windows-x86_64.zip"
+        for a in (r.json().get("assets") or []):
+            d = str(a.get("digest") or "")
+            if a.get("name") == want and d.startswith("sha256:") and len(d) == 71:
+                return d[7:].lower()
+    except Exception as exc:
+        print(f"[aw_manager] could not look up the download's checksum: {exc}")
+    return None
+
+
 def _run_update(version: str) -> None:
     import shutil
     import zipfile
@@ -249,6 +273,11 @@ def _run_update(version: str) -> None:
                 shutil.rmtree(p, ignore_errors=True)
         url = (f"https://github.com/ActivityWatch/activitywatch/releases/download/"
                f"{version}/activitywatch-{version}-windows-x86_64.zip")
+        want_sha = _expected_sha256(version)
+        if not want_sha:
+            raise RuntimeError("no published checksum for this version, so it was not installed")
+        import hashlib
+        sha = hashlib.sha256()
         _update.update(state="downloading", message=f"Downloading ActivityWatch {version}…")
         got = 0
         with httpx.stream("GET", url, follow_redirects=True, timeout=600) as r:
@@ -257,9 +286,12 @@ def _run_update(version: str) -> None:
             with open(zpath, "wb") as f:
                 for chunk in r.iter_bytes(1 << 20):
                     f.write(chunk)
+                    sha.update(chunk)
                     got += len(chunk)
                     pct = f" {got * 100 // total}%" if total else f" {got >> 20} MB"
                     _update["message"] = f"Downloading ActivityWatch {version}…{pct}"
+        if sha.hexdigest() != want_sha:
+            raise RuntimeError("the download did not match the published checksum; nothing was changed")
         _update["message"] = "Unpacking…"
         with zipfile.ZipFile(zpath) as z:
             z.extractall(stage)
