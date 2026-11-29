@@ -15,12 +15,21 @@ Two roles, independent of each other (a PC can do both):
 
 Linking: the sharing PC shows its address and a one-time code (10 minutes);
 the reading PC is given both and exchanges the code for a key.
+
+Transport: HTTPS only, using the sharing PC's own certificate authority (the
+one phones install). The reading PC pins that CA at link time and accepts
+nothing else afterwards. The link code is never sent: both sides derive a key
+from it (scrypt) and prove knowledge of it over the CA's fingerprint, so a
+machine in the middle presenting a different certificate cannot complete the
+link, cannot learn the code, and cannot obtain the key.
 """
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import socket
+import ssl
 import threading
 import time
 from datetime import datetime
@@ -71,13 +80,44 @@ def cancel_pending() -> None:
         _pending.clear()
 
 
-def redeem_code(code: str, name: str) -> Optional[dict]:
-    """Exchange a one-time code for a key. Returns {token, id, name} or None."""
-    code = (code or "").strip().upper().replace("-", "").replace(" ", "")
-    with _lock:
-        exp = _pending.pop(code, None)
-    if not exp or exp < time.time():
+def _norm_code(code: str) -> str:
+    return (code or "").strip().upper().replace("-", "").replace(" ", "")
+
+
+def _kdf(code: str, nonce: str) -> bytes:
+    """Slow key from the short code, so a captured proof can't be brute-forced."""
+    return hashlib.scrypt(_norm_code(code).encode(), salt=bytes.fromhex(nonce),
+                          n=2 ** 14, r=8, p=1, dklen=32)
+
+
+def _fp(pem: str) -> bytes:
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).digest()
+
+
+def _proof(key: bytes, role: bytes, fp: bytes) -> str:
+    return hmac.new(key, role + b"|" + fp, hashlib.sha256).hexdigest()
+
+
+def redeem_proof(nonce: str, proof: str, name: str, ca_pem: str) -> Optional[dict]:
+    """Complete a link. The caller proves it knows a pending code AND saw this
+    PC's real CA. Returns {token, id, name, server_proof} or None."""
+    nonce = (nonce or "").strip().lower()
+    if len(nonce) != 32 or any(c not in "0123456789abcdef" for c in nonce) or not proof or not ca_pem:
         return None
+    fp = _fp(ca_pem)
+    with _lock:
+        codes = [c for c, e in _pending.items() if e >= time.time()][:5]
+    hit = key = None
+    for c in codes:
+        k = _kdf(c, nonce)
+        if hmac.compare_digest(_proof(k, b"client", fp), proof.strip().lower()):
+            hit, key = c, k
+            break
+    if hit is None:
+        return None
+    with _lock:
+        if _pending.pop(hit, None) is None:          # raced: already used
+            return None
     token = secrets.token_urlsafe(32)
     cfg = appconfig.load()
     clients = list(cfg.get("peer_clients") or [])
@@ -88,7 +128,8 @@ def redeem_code(code: str, name: str) -> Optional[dict]:
     cfg["peer_clients"] = clients
     appconfig.save(cfg)
     print(f"[peers] linked computer may now read this PC: {rec['name']} ({rec['id']})")
-    return {"token": token, "id": rec["id"], "name": my_name()}
+    return {"token": token, "id": rec["id"], "name": my_name(),
+            "server_proof": _proof(key, b"server", fp)}
 
 
 def verify(token: Optional[str]) -> Optional[dict]:
@@ -143,19 +184,63 @@ def _norm_address(address: str) -> tuple:
     host, _, p = a.partition(":")
     if not host:
         raise ValueError("Enter the other computer's address")
-    return host, int(p) if p.isdigit() else 8771
+    return host, int(p) if p.isdigit() else 8772
+
+
+_ctx_cache: dict = {}
+
+
+def _pinned_ctx(ca_pem: str) -> ssl.SSLContext:
+    """Trust exactly one authority: the linked PC's own CA. The name on the
+    certificate is not checked (the PC's address can change); only that PC
+    holds the CA key, so only it can present a certificate this accepts."""
+    ctx = _ctx_cache.get(ca_pem)
+    if ctx is None:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(cadata=ca_pem)
+        if len(_ctx_cache) > 20:
+            _ctx_cache.clear()
+        _ctx_cache[ca_pem] = ctx
+    return ctx
 
 
 def link(address: str, code: str) -> dict:
-    """Exchange the other PC's one-time code for a key and remember it."""
+    """Link to a sharing PC: fetch its CA, prove knowledge of the one-time
+    code bound to that CA, check the PC proves the same, then keep the key."""
     host, port = _norm_address(address)
-    url = f"http://{host}:{port}"
+    url = f"https://{host}:{port}"
+    if not _norm_code(code):
+        raise ValueError("Enter the link code")
+    unreachable = RuntimeError(
+        f"Could not reach {host}:{port}. Check that TimeScribe is running and updated there, "
+        f"sharing is on, and Windows Firewall allows port {port}.")
     try:
-        r = httpx.post(f"{url}/api/peer/pair", json={"code": code, "name": my_name()},
-                       timeout=8, trust_env=False)
-    except httpx.HTTPError as exc:
-        raise RuntimeError(f"Could not reach {host}:{port}. Check that TimeScribe is running there, "
-                           f"sharing is on, and Windows Firewall allows the port. ({type(exc).__name__})")
+        # The CA is public; what makes it trustworthy is the proof exchange below.
+        first = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        first.check_hostname = False
+        first.verify_mode = ssl.CERT_NONE
+        r = httpx.get(f"{url}/api/peer/ca", timeout=8, trust_env=False, verify=first)
+    except httpx.HTTPError:
+        raise unreachable
+    if r.status_code == 403:
+        raise RuntimeError("That computer is not sharing its activity. Turn on sharing there first.")
+    if r.status_code != 200 or "BEGIN CERTIFICATE" not in r.text:
+        raise unreachable
+    ca_pem = r.text
+    try:
+        fp = _fp(ca_pem)
+    except Exception:
+        raise unreachable
+    nonce = secrets.token_hex(16)
+    key = _kdf(code, nonce)
+    try:
+        r = httpx.post(f"{url}/api/peer/pair", timeout=15, trust_env=False, verify=_pinned_ctx(ca_pem),
+                       json={"nonce": nonce, "proof": _proof(key, b"client", fp), "name": my_name()})
+    except httpx.HTTPError:
+        raise unreachable
     if r.status_code == 429:
         raise RuntimeError("Too many wrong codes were tried on that computer. Wait 15 minutes, "
                            "then get a new code there.")
@@ -164,17 +249,26 @@ def link(address: str, code: str) -> dict:
     if r.status_code != 200:
         raise RuntimeError("That code was not accepted. Codes are single-use and last 10 minutes.")
     data = r.json()
+    if not hmac.compare_digest(str(data.get("server_proof", "")), _proof(key, b"server", fp)):
+        raise RuntimeError("Could not verify that computer's identity, so nothing was linked. "
+                           "Get a new code and try again on a network you trust.")
     pid = secrets.token_hex(4)
     appconfig.set_secret(_secret_name(pid), data["token"])
     cfg = appconfig.load()
+    old = [p for p in (cfg.get("linked_computers") or []) if p.get("name") == data.get("name")]
     items = [p for p in (cfg.get("linked_computers") or []) if p.get("name") != data.get("name")]
     items.append({"id": pid, "name": data.get("name") or host, "host": host, "port": port,
-                  "hostname": data.get("hostname") or "",
+                  "hostname": data.get("hostname") or "", "ca_pem": ca_pem,
                   "added": datetime.now().isoformat(timespec="seconds")})
     cfg["linked_computers"] = items
     appconfig.save(cfg)
+    for p in old:                                   # replaced an earlier link to the same PC
+        try:
+            appconfig.delete_secret(_secret_name(p["id"]))
+        except Exception:
+            pass
     _status[pid] = {"online": True, "error": "", "at": time.time()}
-    print(f"[peers] linked to {items[-1]['name']} at {host}:{port}")
+    print(f"[peers] linked to {items[-1]['name']} at {host}:{port} (encrypted, CA pinned)")
     return items[-1]
 
 
@@ -208,6 +302,10 @@ def request(p: dict, path: str, params: Optional[dict] = None, timeout: float = 
     pid = p["id"]
     if _down_until.get(pid, 0) > time.time():
         return None
+    if not p.get("ca_pem"):
+        _status[pid] = {"online": False, "at": time.time(),
+                        "error": "links are now encrypted; unlink and link this computer again"}
+        return None
     token = appconfig.get_secret(_secret_name(pid))
     if not token:
         _status[pid] = {"online": False, "error": "no key stored; link it again", "at": time.time()}
@@ -215,9 +313,18 @@ def request(p: dict, path: str, params: Optional[dict] = None, timeout: float = 
     err = "unreachable"
     for host in _hosts(p):
         try:
-            r = httpx.get(f"http://{host}:{p.get('port', 8771)}{path}", params=params,
+            r = httpx.get(f"https://{host}:{p.get('port', 8772)}{path}", params=params,
                           headers={HEADER: token}, trust_env=False,
+                          verify=_pinned_ctx(p["ca_pem"]),
                           timeout=httpx.Timeout(timeout, connect=2.5))
+        except httpx.ConnectError as exc:
+            # A certificate we don't accept also lands here: never fall through to it.
+            cause = repr(getattr(exc, "__cause__", "") or exc)
+            if "CERTIFICATE_VERIFY_FAILED" in cause or "SSL" in cause.upper():
+                err = "that address answered with the wrong certificate; not trusted"
+                break
+            err = "unreachable"
+            continue
         except httpx.HTTPError as exc:
             err = f"unreachable ({type(exc).__name__})"
             continue

@@ -100,7 +100,9 @@ async def _mobile_gate(request: Request, call_next):
     if path.startswith("/api/peer/"):
         if not _peers.sharing_enabled() or not _mobile.is_private(host):
             return _Resp("Not available", status_code=403)
-        if path != "/api/peer/pair" and _peers.verify(request.headers.get(_peers.HEADER)) is None:
+        if request.url.scheme != "https":            # never in the clear
+            return _Resp("HTTPS required", status_code=426)
+        if path not in ("/api/peer/pair", "/api/peer/ca") and _peers.verify(request.headers.get(_peers.HEADER)) is None:
             return _Resp('{"error":"not linked"}', status_code=401, media_type="application/json")
         return await call_next(request)
     # Not from this PC: must be LAN, mobile must be on, path must be allowed.
@@ -260,7 +262,8 @@ def mobile_info():
 # ---------- Linked computers ----------
 
 class _PeerPair(BaseModel):
-    code: str
+    nonce: str
+    proof: str
     name: Optional[str] = None
 
 
@@ -284,13 +287,23 @@ def peer_pair(body: _PeerPair, request: Request):
     ip = request.client.host if request.client else ""
     if not _guard.pair_allowed(ip):
         raise HTTPException(429, "Too many wrong codes; try again later")
-    r = _peers.redeem_code(body.code, body.name or "Computer")
+    r = _peers.redeem_proof(body.nonce, body.proof, body.name or "Computer", _mobile.ca_pem() or "")
     if r is None:
         if _guard.pair_failed(ip):
             _mobile.cancel_pending(); _peers.cancel_pending()
         raise HTTPException(400, "Unknown or expired code")
     _guard.pair_succeeded(ip)
     return {**r, "hostname": socket.gethostname()}
+
+
+@app.get("/api/peer/ca")
+def peer_ca():
+    """This PC's CA certificate (public). A linking PC pins it, then proves
+    over it that it holds the one-time code."""
+    pem = _mobile.ca_pem()
+    if not pem:
+        raise HTTPException(503, "Certificate unavailable")
+    return _Resp(pem, media_type="application/x-pem-file")
 
 
 @app.get("/api/peer/info")
@@ -329,9 +342,9 @@ def peers_info(refresh: bool = False):
     """Settings view: who may read this PC, and which PCs this one reads."""
     return {"name": _peers.my_name(),
             "sharing": _peers.sharing_enabled(),
-            "listening": _mobile.listening(),
-            "address": f"{_mobile.lan_ip()}:{_mobile.port()}",
-            "port": _mobile.port(),
+            "listening": _mobile.https_listening(),
+            "address": f"{_mobile.lan_ip()}:{_mobile.https_port()}",
+            "port": _mobile.https_port(),
             "firewall_rule": _mobile.firewall_rule_exists() if _peers.sharing_enabled() else None,
             "clients": _peers.list_clients(),
             "linked": _peers.status(refresh=refresh)}
@@ -354,7 +367,9 @@ def peers_code():
     if not _peers.sharing_enabled():
         raise HTTPException(400, "Turn on sharing first")
     _mobile.apply(app)
-    return {**_peers.new_code(), "address": f"{_mobile.lan_ip()}:{_mobile.port()}"}
+    if not _mobile.https_listening():
+        raise HTTPException(500, "The secure listener could not start; see Logs")
+    return {**_peers.new_code(), "address": f"{_mobile.lan_ip()}:{_mobile.https_port()}"}
 
 
 @app.post("/api/peers/link")

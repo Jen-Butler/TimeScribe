@@ -390,20 +390,30 @@ def stop_listener() -> None:
 
 def apply(fastapi_app) -> None:
     """Reconcile the listeners with the current settings (called at startup
-    and after Settings are saved)."""
+    and after Settings are saved). Plain HTTP serves phones only; linked
+    computers are HTTPS-only, so sharing needs just the HTTPS listener."""
+    global _server, _server_thread, _https_server, _https_thread
     from timescribe import peers
-    if not (enabled() or peers.sharing_enabled()):
-        stop_listener()
-        return
-    if listening() and _server.config.port != port():
-        stop_listener()
-    start_listener(fastapi_app)
-    if enabled() and https_enabled():
-        if https_listening() and _https_server.config.port != https_port():
-            _stop(_https_server, _https_thread)
-        start_https_listener(fastapi_app)
-    elif https_listening():
+    want_http = enabled()
+    want_https = (enabled() and https_enabled()) or peers.sharing_enabled()
+    if listening() and (not want_http or _server.config.port != port()):
+        _stop(_server, _server_thread)
+        _server = _server_thread = None
+    if want_http:
+        start_listener(fastapi_app)
+    if https_listening() and (not want_https or _https_server.config.port != https_port()):
         _stop(_https_server, _https_thread)
+        _https_server = _https_thread = None
+    if want_https:
+        start_https_listener(fastapi_app)
+
+
+def ca_pem() -> Optional[str]:
+    """This PC's CA certificate (public), creating it if needed."""
+    if not ensure_certs():
+        return None
+    p = ca_cert_path()
+    return p.read_text(encoding="ascii") if p.exists() else None
 
 
 # ---------- Windows Firewall ----------
@@ -416,7 +426,11 @@ _fw_cache: dict = {"at": 0.0, "value": None, "running": False}
 
 def _fw_query() -> Optional[bool]:
     """True only if every port the listeners use is covered."""
-    ports = [port()] + ([https_port()] if https_enabled() else [])
+    from timescribe import peers
+    ports = ([port()] if enabled() else []) + (
+        [https_port()] if ((enabled() and https_enabled()) or peers.sharing_enabled()) else [])
+    if not ports:
+        return True
     results = [_fw_query_port(p) for p in ports]
     if any(r is None for r in results):
         return None
