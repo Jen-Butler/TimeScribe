@@ -14,6 +14,7 @@ Flow:
   5. store the refresh_token via keyring; access_token is short-lived
 """
 from __future__ import annotations
+import html
 import base64
 import hashlib
 import http.server
@@ -101,7 +102,7 @@ class _CallbackHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         if self.__class__.result.error:
             body = (b"<h2>Authentication failed</h2>"
-                    b"<p>" + (self.__class__.result.error_description or "").encode() + b"</p>"
+                    b"<p>" + html.escape(self.__class__.result.error_description or "").encode() + b"</p>"
                     b"<p>You can close this tab and check the app.</p>")
         else:
             body = (b"<h2>Authentication successful</h2>"

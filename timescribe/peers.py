@@ -90,8 +90,24 @@ def _kdf(code: str, nonce: str) -> bytes:
                           n=2 ** 14, r=8, p=1, dklen=32)
 
 
+def _one_cert(pem: str) -> str:
+    """Canonical PEM of exactly one certificate, or ValueError. Anything
+    else in the text (a second certificate, trailing data) is refused, so
+    what gets fingerprinted is exactly what gets trusted."""
+    import base64
+    import re
+    blocks = re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", pem or "", re.S)
+    rest = re.sub(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", "", pem or "", flags=re.S)
+    if len(blocks) != 1 or rest.strip():
+        raise ValueError("expected exactly one certificate")
+    der = base64.b64decode("".join(blocks[0].split()), validate=True)
+    if not 200 <= len(der) <= 8192:
+        raise ValueError("unexpected certificate size")
+    return ssl.DER_cert_to_PEM_cert(der)
+
+
 def _fp(pem: str) -> bytes:
-    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).digest()
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(_one_cert(pem))).digest()
 
 
 def _proof(key: bytes, role: bytes, fp: bytes) -> str:
@@ -200,7 +216,7 @@ def _pinned_ctx(ca_pem: str) -> ssl.SSLContext:
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_REQUIRED
-        ctx.load_verify_locations(cadata=ca_pem)
+        ctx.load_verify_locations(cadata=_one_cert(ca_pem))
         if len(_ctx_cache) > 20:
             _ctx_cache.clear()
         _ctx_cache[ca_pem] = ctx
@@ -229,11 +245,11 @@ def link(address: str, code: str) -> dict:
         raise RuntimeError("That computer is not sharing its activity. Turn on sharing there first.")
     if r.status_code != 200 or "BEGIN CERTIFICATE" not in r.text:
         raise unreachable
-    ca_pem = r.text
     try:
+        ca_pem = _one_cert(r.text[:20000])      # pin and fingerprint the same single cert
         fp = _fp(ca_pem)
     except Exception:
-        raise unreachable
+        raise RuntimeError("That computer sent an unexpected certificate, so nothing was linked.")
     nonce = secrets.token_hex(16)
     key = _kdf(code, nonce)
     try:

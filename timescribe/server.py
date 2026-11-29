@@ -83,6 +83,16 @@ async def _log_api_errors(request: Request, call_next):
     return resp
 
 
+def _harden(resp):
+    """Headers for every response: never framed by another page (clickjacking),
+    never content-sniffed, never sent as a referrer."""
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("Referrer-Policy", "no-referrer")
+    return resp
+
+
 @app.middleware("http")
 async def _mobile_gate(request: Request, call_next):
     host = request.client.host if request.client else ""
@@ -91,11 +101,11 @@ async def _mobile_gate(request: Request, call_next):
     # sites driving the API through the user's browser.)
     why = _guard.check(request.method, path, request.headers, _mobile.is_loopback(host))
     if why:
-        print(f"[guard] refused {request.method} {path} from {host}: {why} "
-              f"(host={request.headers.get('host', '')!r} origin={request.headers.get('origin')!r})")
+        print(f"[guard] refused {request.method} {path[:120]!r} from {host}: {why} "
+              f"(host={request.headers.get('host', '')[:80]!r} origin={(request.headers.get('origin') or '')[:80]!r})")
         return _Resp("Request refused", status_code=403)
     if _mobile.is_loopback(host):
-        return await call_next(request)
+        return _harden(await call_next(request))
     # A linked computer reading this PC's activity (read-only, its own key).
     if path.startswith("/api/peer/"):
         if not _peers.sharing_enabled() or not _mobile.is_private(host):
@@ -104,7 +114,7 @@ async def _mobile_gate(request: Request, call_next):
             return _Resp("HTTPS required", status_code=426)
         if path not in ("/api/peer/pair", "/api/peer/ca") and _peers.verify(request.headers.get(_peers.HEADER)) is None:
             return _Resp('{"error":"not linked"}', status_code=401, media_type="application/json")
-        return await call_next(request)
+        return _harden(await call_next(request))
     # Not from this PC: must be LAN, mobile must be on, path must be allowed.
     if not _mobile.enabled() or not _mobile.is_private(host):
         return _Resp("Not available", status_code=403)
@@ -115,13 +125,13 @@ async def _mobile_gate(request: Request, call_next):
     if not allowed:
         return _Resp("Not available on mobile", status_code=403)
     if path.startswith(("/m/pair", "/m/setup", "/m/ca.crt", "/m/manifest", "/m/sw.js")):
-        return await call_next(request)               # pairing/setup = the login
+        return _harden(await call_next(request))               # pairing/setup = the login
     if _mobile.verify_token(request.cookies.get(_mobile.COOKIE)) is None:
         if path.startswith("/api/"):
             return _Resp('{"error":"not paired"}', status_code=401,
                          media_type="application/json")
         return HTMLResponse(_mobile_page("unpaired"), status_code=401)
-    return await call_next(request)
+    return _harden(await call_next(request))
 
 
 def _mobile_page(mode: str = "app") -> str:
@@ -561,7 +571,30 @@ def halo_secret(body: HaloSecret):
 
 @app.post("/api/config")
 def update_config(body: ConfigUpdate):
+    global _adapter
+    from urllib.parse import urlparse
     cfg = appconfig.load()
+    cleared = False
+    if body.halo_base_url is not None and body.halo_base_url.strip():
+        new = body.halo_base_url.strip()
+        u = urlparse(new if "://" in new else "https://" + new)
+        if u.scheme != "https" or not u.hostname:
+            raise HTTPException(400, "The HaloPSA URL must be an https:// address")
+        old = (cfg.get("halo_base_url") or "").strip()
+        old_host = (urlparse(old if "://" in old else "https://" + old).hostname or "").lower() if old else ""
+        if old_host and old_host != u.hostname.lower():
+            # The stored sign-in belongs to the OLD Halo. Never let it be
+            # presented to a different host: drop it and require a new sign-in.
+            a = get_adapter()
+            if a is not None:
+                try:
+                    a.sign_out()
+                    a.clear_client_secret()
+                except Exception as exc:
+                    print(f"[config] could not clear Halo credentials: {exc}")
+            _adapter = None
+            cleared = True
+            print(f"[config] Halo address changed ({old_host} -> {u.hostname.lower()}); stored Halo sign-in cleared")
     for k, v in body.model_dump(exclude_none=True).items():
         cfg[k] = v
     appconfig.save(cfg)
@@ -570,7 +603,7 @@ def update_config(body: ConfigUpdate):
         _mobile.apply(app)
     except Exception as exc:
         print(f"[mobile] apply failed: {exc}")
-    return {"ok": True}
+    return {"ok": True, "halo_signin_cleared": cleared}
 
 
 @app.post("/api/secret")

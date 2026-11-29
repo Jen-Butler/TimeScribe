@@ -340,6 +340,14 @@ folder exclusion while developing. Code-sign before distributing broadly.
   own pages. This blocks other web sites (and DNS-rebinding tricks) from
   driving the local API through your browser. Refusals are logged as
   `[guard] refused ...`.
+- Everything shown in the dashboard and phone page is escaped before display
+  (page titles, URLs, ticket text, AI output and a linked computer's data are
+  all treated as untrusted), time fields are stored only as clock times, and
+  pages cannot be framed by another site.
+- Changing the HaloPSA address clears the stored Halo sign-in, so a saved
+  credential is never presented to a different host. The address must be
+  https.
+- Notes are sent to Halo as escaped text, and request bodies are not logged.
 - Wrong pairing or link codes are limited: 5 from one address blocks that
   address for 15 minutes; 25 overall pauses pairing for 10 minutes and
   cancels outstanding codes.

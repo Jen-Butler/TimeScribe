@@ -4,6 +4,7 @@ via keyring (Windows Credential Manager on Windows, macOS Keychain on Mac,
 Secret Service on Linux).
 """
 from __future__ import annotations
+import html as _html
 import json
 import time
 from datetime import datetime
@@ -317,7 +318,7 @@ class HaloPSAAdapter(PSAAdapter):
         import json as _json
         token = self._ensure_access_token()
         url = urljoin(self.api_base + "/", path.lstrip("/"))
-        print(f"[halo] POST {path}: {_json.dumps(body)[:800]}")
+        print(f"[halo] POST {path}")          # never the body: it carries notes and can carry keys
         resp = httpx.post(url, headers={"Authorization": f"Bearer {token}"},
                           json=body, timeout=30)
         if resp.status_code >= 400:
@@ -436,7 +437,7 @@ class HaloPSAAdapter(PSAAdapter):
             "ticket_id": str(entry.ticket_id),
             "datetime": end_utc.strftime("%Y-%m-%dT%H:%M:%S.000"),
             "timetaken": hours,
-            "note_html": f"<p>{entry.note}</p>",
+            "note_html": "<p>" + _html.escape(entry.note or "").replace("\n", "<br>") + "</p>",
             "hiddenfromuser": False,
             "sendemail": False,
         }

@@ -91,12 +91,28 @@ def load(d: date_cls) -> List[dict]:
             return []
 
 
+def clean_hm(v) -> str:
+    """'9:05' / '09:05:30' -> '09:05'; anything else -> '' (a blank time).
+    Time fields end up in HTML attributes and in Halo, so nothing but a
+    clock time is ever stored."""
+    import re
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*", str(v or ""))
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return ""
+    return f"{int(m.group(1)):02d}:{m.group(2)}"
+
+
 def save(d: date_cls, items: List[dict]) -> None:
     """Persist the day's drafts. Atomic (unique temp file + os.replace so a
     crash mid-write can't truncate the file), serialised across threads,
     retried on transient Windows sharing errors, and keeps the previous
     version as a .bak so an accidental wipe/replace is always recoverable."""
     p = _path(d)
+    for it in items:                       # AI output, phone edits, anything
+        if isinstance(it, dict):
+            for k in ("start_time", "end_time"):
+                if k in it:
+                    it[k] = clean_hm(it.get(k))
     with _io_lock:
         try:
             if p.exists() and p.stat().st_size > 0:

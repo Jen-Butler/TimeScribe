@@ -840,6 +840,10 @@
 
 <script>
 const $ = id => document.getElementById(id);
+// One HTML escape for everything put into innerHTML or an attribute. Titles,
+// URLs, ticket subjects, AI text and a linked computer's data are untrusted.
+const escH = x => String(x == null ? '' : x).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+  .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 const api = (path, opts) => fetch(path, opts).then(async r => {
   if (!r.ok) throw new Error((await r.json().catch(()=>({}))).detail || r.statusText);
   return r.json();
@@ -1313,10 +1317,10 @@ function shotThumb(day, items, i, compact) {
   const d = document.createElement('div');
   d.style.cssText = 'cursor:pointer;border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--input-bg)'
     + (compact ? ';width:150px;flex:0 0 auto' : '');
-  const esc = x => (x || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const esc = escH;
   d.innerHTML = `<img loading="lazy" src="${shotUrl(day, it.file)}" alt="" style="display:block;width:100%;aspect-ratio:16/9;object-fit:cover">`
     + `<div style="padding:3px 6px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(it.title)}">`
-    + `<strong style="color:var(--text)">${it.t}</strong> · ${esc(it.app)}${it.title ? ' — ' + esc(it.title) : ''}</div>`;
+    + `<strong style="color:var(--text)">${escH(it.t)}</strong> · ${esc(it.app)}${it.title ? ' — ' + esc(it.title) : ''}</div>`;
   d.onclick = () => openLightbox(day, items, i);
   return d;
 }
@@ -1334,7 +1338,7 @@ async function loadShotsDay() {
     const frag = document.createDocumentFragment();
     items.forEach((_, i) => frag.appendChild(shotThumb(day, items, i, false)));
     grid.appendChild(frag);
-  } catch (e) { grid.innerHTML = '<span class="err-text">Couldn\'t load: ' + e.message + '</span>'; }
+  } catch (e) { grid.innerHTML = '<span class="err-text">Couldn\'t load: ' + escH(e.message) + '</span>'; }
 }
 if ($('btnShotsDayRefresh')) $('btnShotsDayRefresh').onclick = loadShotsDay;
 
@@ -1577,7 +1581,7 @@ async function loadDigest() {
     el.innerHTML = r.entries.length ? '' : '<span style="color:var(--muted)">No digest yet today. Click run digest.</span>';
     for (const e of r.entries) {
       const div = document.createElement('div');
-      div.innerHTML = `<strong>${e.time_range}</strong> — ${e.summary}`;
+      div.innerHTML = `<strong>${escH(e.time_range)}</strong> — ${escH(e.summary)}`;
       el.appendChild(div);
     }
   } catch (e) { /* ignore */ }
@@ -1651,7 +1655,7 @@ function draftRow(d, i, nbr) {
   const div = document.createElement('div');
   div.className = 'draft-row is-' + (d.status || 'draft');
   const conf = Math.round((d.confidence || 0) * 100);
-  const esc = x => String(x || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const esc = escH;
   const statusColor = {draft:'var(--muted)', approved:'var(--good)',
                        rejected:'var(--bad)', posted:'var(--accent)'}[d.status] || 'var(--muted)';
   // Posted entries stay editable so they can be tweaked before a repost;
@@ -1660,7 +1664,7 @@ function draftRow(d, i, nbr) {
   const isPosted = d.status === 'posted';
   const ticketVal = d.ticket_id || '';
   const target = d.ticket_id
-      ? `#${d.ticket_id} [${d.client}] ${d.subject}`
+      ? `#${escH(d.ticket_id)} [${escH(d.client)}] ${escH(d.subject)}`
       : 'Quick Time';
   _draftMeta[i] = d.status || 'draft';
 
@@ -1668,10 +1672,10 @@ function draftRow(d, i, nbr) {
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-right:28px">
       ${isPosted ? '' : `<input type="checkbox" class="dsel" data-i="${i}"
              onchange="updateBulkBar()" style="width:auto;margin:0" title="select for bulk action">`}
-      <input type="time" value="${d.start_time}" id="ds${i}" ${editable?'':'disabled'}
+      <input type="time" value="${escH(d.start_time)}" id="ds${i}" ${editable?'':'disabled'}
              oninput="onDraftEdit(${i})" style="width:auto;padding:3px 6px;font-size:12px">
       <span style="color:var(--muted)">–</span>
-      <input type="time" value="${d.end_time}" id="de${i}" ${editable?'':'disabled'}
+      <input type="time" value="${escH(d.end_time)}" id="de${i}" ${editable?'':'disabled'}
              oninput="onDraftEdit(${i})" style="width:auto;padding:3px 6px;font-size:12px">
       <button type="button" onclick="openActivityDetail(${i})"
               title="See the captured activity for this time window" style="margin:0;padding:3px 8px;font-size:12px">📊</button>
@@ -1690,7 +1694,7 @@ function draftRow(d, i, nbr) {
     <div id="dov${i}" style="display:none;font-size:11px;margin:2px 0 4px;color:var(--warn,#b8860b)"></div>
     <textarea id="dn${i}" ${editable?'':'disabled'} rows="2" oninput="onDraftEdit(${i})"
       style="width:100%;margin:4px 0;padding:6px 8px;border-radius:6px;border:1px solid var(--border);
-             background:var(--input-bg);color:var(--text);font-size:13px;font-family:inherit">${d.note}</textarea>
+             background:var(--input-bg);color:var(--text);font-size:13px;font-family:inherit">${escH(d.note)}</textarea>
     <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:2px 0 4px">
       <label style="margin:0;font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer">
         <input type="checkbox" id="dnc${i}" ${d.no_charge?'checked':''} ${editable?'':'disabled'}
@@ -1863,9 +1867,9 @@ async function loadIgnored() {
     r.ignored.forEach((g, idx) => {
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;gap:10px;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--border)';
-      row.innerHTML = `<strong style="font-size:12px">${g.start_time} to ${g.end_time}</strong>`
-        + `<span style="color:var(--muted);font-size:11px">${g.ticket_id ? '#'+g.ticket_id : 'no ticket'}</span>`
-        + `<span style="flex:1;font-size:12px">${(g.note||'').replace(/</g,'&lt;')}</span>`;
+      row.innerHTML = `<strong style="font-size:12px">${escH(g.start_time)} to ${escH(g.end_time)}</strong>`
+        + `<span style="color:var(--muted);font-size:11px">${g.ticket_id ? '#'+escH(g.ticket_id) : 'no ticket'}</span>`
+        + `<span style="flex:1;font-size:12px">${escH(g.note)}</span>`;
       const b = document.createElement('button');
       b.textContent = 'Restore';
       b.style.cssText = 'margin:0;padding:3px 10px;font-size:11px;background:var(--good)';
@@ -2036,8 +2040,8 @@ async function loadTimesheet() {
         `<strong>${fmtT(t.start)}${t.end ? '–' + fmtT(t.end) : ''}</strong>` +
         `<span style="color:var(--accent)">${t.hours != null ? t.hours + 'h' : ''}</span>` +
         tkt +
-        `<span style="color:var(--muted);font-size:11px">${t.customer}</span>` +
-        (t.charge_type ? `<span style="font-size:11px;color:${noCharge ? 'var(--muted)' : 'var(--good)'}">${t.charge_type}</span>` : '') +
+        `<span style="color:var(--muted);font-size:11px">${escH(t.customer)}</span>` +
+        (t.charge_type ? `<span style="font-size:11px;color:${noCharge ? 'var(--muted)' : 'var(--good)'}">${escH(t.charge_type)}</span>` : '') +
         `<span style="flex:1;min-width:180px">${escT(t.subject)}</span>` +
         (t.note ? `<span style="color:var(--muted);font-size:11px;cursor:pointer" class="tsToggle" title="Show the note on this time entry">▸ note</span>` : '') +
         (t.note ? `<div class="tsNote" style="display:none;flex-basis:100%;white-space:pre-wrap;font-size:12px;color:var(--text);background:var(--input-bg);border:1px solid var(--border);border-radius:6px;padding:8px;margin-top:4px">${escT(t.note)}` +
@@ -2054,7 +2058,7 @@ async function loadTimesheet() {
       el.appendChild(div);
     }
   } catch (e) {
-    el.innerHTML = '<span class="err-text">Timesheet fetch failed: ' + e.message + '</span>';
+    el.innerHTML = '<span class="err-text">Timesheet fetch failed: ' + escH(e.message) + '</span>';
   }
 }
 
@@ -2244,9 +2248,9 @@ async function runPosting() {
     icon.style.cssText = 'min-width:18px;text-align:center;font-size:14px;color:var(--muted)';
     const label = document.createElement('div');
     label.style.cssText = 'flex:1;font-size:12px';
-    const tk = a.d.ticket_id ? ('#' + a.d.ticket_id) : 'Quick Time';
-    label.innerHTML = `<strong>${a.d.start_time}–${a.d.end_time}</strong> · ${tk}`
-      + (a.d.client ? ` <span style="color:var(--muted)">${(a.d.client||'').replace(/</g,'&lt;')}</span>` : '')
+    const tk = a.d.ticket_id ? ('#' + escH(a.d.ticket_id)) : 'Quick Time';
+    label.innerHTML = `<strong>${escH(a.d.start_time)}–${escH(a.d.end_time)}</strong> · ${tk}`
+      + (a.d.client ? ` <span style="color:var(--muted)">${escH(a.d.client)}</span>` : '')
       + `<br><span style="color:var(--muted)">${(a.d.note||'').slice(0,90).replace(/</g,'&lt;')}</span>`;
     const err = document.createElement('div');
     err.style.cssText = 'font-size:11px;color:var(--bad);margin-top:2px';
@@ -2361,10 +2365,10 @@ async function loadPosted() {
     for (const p of r.entries) {
       const div = document.createElement('div');
       const target = p.ticket_id
-        ? (p.halo_url ? `<a href="${p.halo_url}" onclick="event.preventDefault();openTicketUrl(this.href)" style="color:var(--accent);cursor:pointer">#${p.ticket_id}</a>` : '#' + p.ticket_id)
+        ? ((p.halo_url && /^https?:/i.test(p.halo_url)) ? `<a href="${escH(p.halo_url)}" onclick="event.preventDefault();openTicketUrl(this.href)" style="color:var(--accent);cursor:pointer">#${escH(p.ticket_id)}</a>` : '#' + escH(p.ticket_id))
         : 'Quick Time';
-      div.innerHTML = `<strong>${p.day}</strong> ${p.start_time}-${p.end_time} (${fmtH(p.minutes)}) → ${target}` +
-        ` <span style="color:var(--muted)">${(p.note || '').slice(0, 90)}</span>`;
+      div.innerHTML = `<strong>${escH(p.day)}</strong> ${escH(p.start_time)}-${escH(p.end_time)} (${fmtH(p.minutes)}) → ${target}` +
+        ` <span style="color:var(--muted)">${escH((p.note || '').slice(0, 90))}</span>`;
       el.appendChild(div);
     }
   } catch (e) { /* ignore */ }
@@ -2381,7 +2385,7 @@ $('btnAuditRates').onclick = async () => {
     $('auditMeta').textContent = `${r.total_entries} TimeScribe entries in Halo · `
       + `${r.total_mismatches} rate mismatch(es) · ${r.total_zero_billed || 0} billing zero hours (rounded away) · `
       + `${r.tickets_without_reference} ticket(s) with no manual entry to compare`;
-    const esc = x => String(x == null ? '' : x).replace(/</g, '&lt;');
+    const esc = escH;
     const tickets = r.tickets.slice().sort((a, b) => (b.mismatches || 0) - (a.mismatches || 0));
     let html = '';
     for (const t of tickets) {
@@ -2411,7 +2415,7 @@ $('btnAuditRates').onclick = async () => {
       html += '</div>';
     }
     $('auditResults').innerHTML = html || '<span style="color:var(--muted)">No posted ticket entries found in the window.</span>';
-  } catch (e) { $('auditResults').innerHTML = '<span class="err-text">Audit failed: ' + e.message + '</span>'; }
+  } catch (e) { $('auditResults').innerHTML = '<span class="err-text">Audit failed: ' + escH(e.message) + '</span>'; }
   finally { btn.disabled = false; btn.textContent = 'Run audit'; }
 };
 loadSummary();
@@ -2623,7 +2627,7 @@ async function loadBrowsers() {
       for (const p of b.profiles) browserState.sel[p.sid] = !!p.enabled;
     renderBrowsers();
   } catch (e) {
-    box.innerHTML = '<span class="err-text">Scan failed: ' + e.message + '</span>';
+    box.innerHTML = '<span class="err-text">Scan failed: ' + escH(e.message) + '</span>';
   }
 }
 
@@ -2792,12 +2796,12 @@ async function checkUpdate(fetch) {
     if (!r.git) { el.textContent = r.note || 'Not a source install.'; return; }
     if (r.error) { el.textContent = 'Update check error: ' + r.error; return; }
     if (r.up_to_date) {
-      el.innerHTML = `Up to date on <strong>${r.branch}</strong> (${r.current}).`;
+      el.innerHTML = `Up to date on <strong>${escH(r.branch)}</strong> (${escH(r.current)}).`;
       el.className = 'ok-text';
     } else {
       el.className = '';
-      el.innerHTML = `<strong style="color:var(--accent)">${r.behind} update(s) available</strong> on `
-        + `${r.branch}. Latest: ${r.latest}.`
+      el.innerHTML = `<strong style="color:var(--accent)">${escH(r.behind)} update(s) available</strong> on `
+        + `${escH(r.branch)}. Latest: ${escH(r.latest)}.`
         + (r.dirty ? '<br><span class="err-text">Local changes present — update disabled until resolved.</span>' : '');
       btn.style.display = r.dirty ? 'none' : '';
     }
@@ -2812,7 +2816,7 @@ $('btnApplyUpdate').onclick = async () => {
     $('updateStatus').innerHTML = '<strong class="ok-text">' + r.message + '</strong>';
     $('btnApplyUpdate').style.display = 'none';
   } catch (e) {
-    $('updateStatus').innerHTML = '<span class="err-text">Update failed: ' + e.message + '</span>';
+    $('updateStatus').innerHTML = '<span class="err-text">Update failed: ' + escH(e.message) + '</span>';
   } finally { $('btnApplyUpdate').disabled = false; }
 };
 checkUpdate(false);   // quick check on load (no network fetch)
@@ -2876,7 +2880,7 @@ async function loadTimeline() {
   host.innerHTML = '<span style="color:var(--muted);font-size:12px">Loading raw activity…</span>';
   let r;
   try { r = await api('/api/timeline?day=' + selDay()); }
-  catch (e) { host.innerHTML = '<span class="err-text">Timeline failed: ' + e.message + '</span>'; return; }
+  catch (e) { host.innerHTML = '<span class="err-text">Timeline failed: ' + escH(e.message) + '</span>'; return; }
 
   const lo = r.start_min, hi = Math.max(r.end_min, lo + 60);
   const PPM = 3;                       // px per minute
@@ -2889,7 +2893,7 @@ async function loadTimeline() {
   ];
   const H = TOP + 150;
   const x = m => GUT + (m - lo) * PPM;
-  const esc = s => (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+  const esc = escH;
   let s = `<svg width="${W}" height="${H}" style="font-family:inherit">`;
 
   // hour gridlines + labels
@@ -2974,7 +2978,7 @@ function tsRow(t) {
   const row = document.createElement('div');
   row.style.cssText = 'padding:8px;border-bottom:1px solid var(--border);cursor:pointer';
   const site = t.site && t.site !== t.client ? ` › ${(t.site||'').replace(/</g,'&lt;')}` : '';
-  row.innerHTML = `<strong>#${t.id}</strong> <span style="color:var(--muted)">${t.status||''}</span>${t.role === 'additional' ? ' <span style="color:var(--warn,#b8860b);font-size:11px">additional agent</span>' : ''}<br>`
+  row.innerHTML = `<strong>#${escH(t.id)}</strong> <span style="color:var(--muted)">${escH(t.status||'')}</span>${t.role === 'additional' ? ' <span style="color:var(--warn,#b8860b);font-size:11px">additional agent</span>' : ''}<br>`
     + `<span>${(t.client||'').replace(/</g,'&lt;')}${site}</span> — ${(t.subject||'').replace(/</g,'&lt;')}`;
   row.onmouseenter = () => row.style.background = 'var(--input-bg)';
   row.onmouseleave = () => row.style.background = '';
@@ -3033,7 +3037,7 @@ async function openTicketSearch(i) {
     tsUpdateMeta();
     tsFilter();
   } catch (e) {
-    $('tsResults').innerHTML = '<span class="err-text">Couldn\'t load your tickets: ' + e.message + '</span>';
+    $('tsResults').innerHTML = '<span class="err-text">Couldn\'t load your tickets: ' + escH(e.message) + '</span>';
   }
 }
 function closeTicketSearch() { $('ticketSearchOverlay').style.display = 'none'; _tsTargetIndex = null; }
@@ -3049,7 +3053,7 @@ $('tsRefresh').onclick = async () => {
     tsUpdateMeta();
     tsFilter();
   } catch (e) {
-    $('tsResults').innerHTML = '<span class="err-text">Refresh failed: ' + e.message + '</span>';
+    $('tsResults').innerHTML = '<span class="err-text">Refresh failed: ' + escH(e.message) + '</span>';
   } finally {
     btn.disabled = false; btn.textContent = '⟲ Refresh';
   }
@@ -3083,7 +3087,7 @@ async function openTicketDetail(i) {
   $('ticketDetailOverlay').style.display = 'flex';
   try {
     const t = await api('/api/ticket?id=' + encodeURIComponent(id));
-    const esc = s => (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+    const esc = escH;
     $('tdTitle').textContent = '#' + t.id + ' — ' + esc(t.summary);
     if (t.url) { $('tdOpen').href = t.url; $('tdOpen').style.display = '';
                  $('tdOpen').onclick = (e) => { e.preventDefault(); openTicketUrl(t.url); }; }
@@ -3104,7 +3108,7 @@ async function openTicketDetail(i) {
     }
     $('tdBody').innerHTML = html;
   } catch (e) {
-    $('tdBody').innerHTML = '<span class="err-text">Couldn\'t load ticket: ' + e.message + '</span>';
+    $('tdBody').innerHTML = '<span class="err-text">Couldn\'t load ticket: ' + escH(e.message) + '</span>';
   }
 }
 
@@ -3153,7 +3157,7 @@ async function openActivityDetail(i) {
       api('/api/timeline?day=' + day),
       api('/api/screenshots?day=' + day).catch(() => ({items: [], status: {}})),
     ]);
-    const esc = x => (x || '').replace(/&/g,'&amp;').replace(/</g,'&lt;');
+    const esc = escH;
     const ov = (a, b) => Math.max(0, Math.min(e, b) - Math.max(s, a));
     // Window timeline bar
     const W = 640, span = e - s, PPU = W / span;
@@ -3256,7 +3260,7 @@ async function openActivityDetail(i) {
       };
     });
   } catch (err) {
-    $('adBody').innerHTML = '<span class="err-text">Couldn\'t load activity: ' + err.message + '</span>';
+    $('adBody').innerHTML = '<span class="err-text">Couldn\'t load activity: ' + escH(err.message) + '</span>';
   }
 }
 
