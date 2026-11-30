@@ -135,6 +135,11 @@ explaining what to change.
 7. The Halo timesheet panel shows what is already logged; click a row to read
    its note. The History tab keeps a posted log and a charge-rate audit.
 
+A busy day is built in 2-hour parts (one AI call each) and joined back
+together, so a long day costs about the same as a short one per hour of
+activity and never fails for being too large. A task that runs across a part
+boundary is joined into one entry when both halves are for the same ticket.
+
 ### How ticket matching behaves
 
 The matcher is deliberately conservative: a wrong ticket is worse than none.

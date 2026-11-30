@@ -274,6 +274,80 @@ def _planner_model(cfg: dict) -> str:
     return cfg.get("anthropic_model_planner", "claude-sonnet-4-6")
 
 
+COMBINED_SPLIT_LINES = 600     # activity lines above which a day is built in parts
+COMBINED_PART_HOURS = 2
+
+
+def _day_parts(since, until) -> list:
+    """[(start, end)] windows of COMBINED_PART_HOURS on clock boundaries
+    (08:00-10:00, 10:00-12:00, ...) covering since..until."""
+    from datetime import timedelta as _td
+    out = []
+    lo = since
+    edge = since.replace(minute=0, second=0, microsecond=0)
+    edge -= _td(hours=edge.hour % COMBINED_PART_HOURS)
+    while lo < until:
+        edge += _td(hours=COMBINED_PART_HOURS)
+        hi = min(edge, until)
+        if hi > lo:
+            out.append((lo, hi))
+        lo = hi
+    return out
+
+
+def _split_feed(feed: str, since, until) -> list:
+    """Cut the day's activity feed (already built, in time order) into
+    2-hour parts: [(start, end, text)], skipping parts with no activity.
+    Lines without a time of their own (the notes at the top) go on every part."""
+    import re
+    header, timed = [], []
+    for line in feed.split("\n"):
+        m = re.match(r"(\d{2}):(\d{2}) ", line) or re.match(r"-+ AFK: .*?\((\d{2}):(\d{2})-", line)
+        if m:
+            timed.append((int(m.group(1)) * 60 + int(m.group(2)), line))
+        elif timed:
+            timed.append((timed[-1][0], line))        # continuation of the previous line
+        else:
+            header.append(line)
+    if not timed:
+        return []
+    first = since.replace(hour=timed[0][0] // 60, minute=0, second=0, microsecond=0)
+    out = []
+    for lo, hi in _day_parts(max(since, first), until):
+        a = lo.hour * 60 + lo.minute
+        b = hi.hour * 60 + hi.minute + (1 if hi.second else 0)     # 23:59:59 -> include 23:59
+        lines = [ln for t, ln in timed if a <= t < b]
+        if lines:
+            out.append((lo, hi, "\n".join(header + lines)))
+    return out
+
+
+def _join_across_parts(items: list, cuts: list) -> list:
+    """A task that runs across a part boundary comes back as two drafts (one
+    ending at the cut, one starting at it). Join them when they are for the
+    same ticket; different or missing tickets stay separate."""
+    cuts = set(cuts)
+    out = []
+    for d in sorted(items, key=lambda x: (x.start_time or "", x.end_time or "")):
+        prev = out[-1] if out else None
+        if (prev is not None and d.ticket_id and prev.ticket_id == d.ticket_id
+                and prev.end_time == d.start_time and d.start_time in cuts):
+            prev.end_time = d.end_time
+            a, b = (prev.note or "").strip(), (d.note or "").strip()
+            if b and b.lower() not in a.lower():
+                prev.note = f"{a.rstrip('.')}; {b[0].lower() + b[1:]}" if a else b
+            prev.confidence = min(prev.confidence or 0, d.confidence or 0)
+            for k in ("evidence", "match_reason"):
+                if not getattr(prev, k, None) and getattr(d, k, None):
+                    setattr(prev, k, getattr(d, k))
+            refs = list(getattr(prev, "activity_refs", None) or []) + list(getattr(d, "activity_refs", None) or [])
+            if hasattr(prev, "activity_refs"):
+                prev.activity_refs = refs
+            continue
+        out.append(d)
+    return out
+
+
 def build_combined(adapter, target: Optional[date_cls] = None,
                    since=None, until=None, replace_drafts: bool = True) -> dict:
     """One LLM call: raw signal feed + open tickets -> digest entries AND
@@ -315,7 +389,6 @@ def build_combined(adapter, target: Optional[date_cls] = None,
                 "note": "no tickets; digest only"}
 
     cfg = appconfig.load()
-    win_lo, win_hi = since.strftime("%H:%M"), until.strftime("%H:%M")
     ticket_lines = [f"[#{t.id}] [{t.client}] {t.subject[:100]}" for t in tickets]
 
     # Calendar appointments from Halo -- authoritative attribution for
@@ -344,29 +417,50 @@ def build_combined(adapter, target: Optional[date_cls] = None,
                      for s, e in covered]
 
     from timescribe import systems
-    user_prompt = (
-        systems.legend_text() + "\n\n" + systems.profiles_text() + "\n\n"
-        f"Date: {target.isoformat()} (window {win_lo}-{win_hi})\n\n"
-        f"RAW ACTIVITY FEED:\n---\n{feed}\n---\n\n"
-        + (f"CALENDAR CONTEXT ({len(meeting_lines)} scheduled meetings) -- "
-           "hints for ensuring digest coverage and SUGGESTING a ticket only "
-           "where the activity feed shows the work really happened; not proof "
-           "of attendance or billable work on their own:\n"
-           + "\n".join(meeting_lines) + "\n\n" if meeting_lines else "")
-        + (f"TIME ALREADY LOGGED ({len(covered_lines)} windows) -- the "
-           "technician has already entered time covering these ranges. "
-           "Still produce digest entries for them, but do NOT produce any "
-           "draft or unmatched item overlapping them:\n"
-           + "\n".join(covered_lines) + "\n\n" if covered_lines else "")
-        + f"OPEN TICKETS ({len(ticket_lines)}):\n" + "\n".join(ticket_lines)
-        + f"\n\nAll time_ranges must fall within {win_lo}-{win_hi}. "
-        "Produce the JSON described in the system prompt."
-    )
 
-    resp = generate(
-        system_prompt=prompts.get("combined"), user_prompt=user_prompt,
-        model=_planner_model(cfg),
-        max_tokens=16000, schema=CombinedResponse)
+    def _ask(lo, hi, part_feed):
+        """One model call for the window lo..hi."""
+        win_lo, win_hi = lo.strftime("%H:%M"), hi.strftime("%H:%M")
+        user_prompt = (
+            systems.legend_text() + "\n\n" + systems.profiles_text() + "\n\n"
+            f"Date: {target.isoformat()} (window {win_lo}-{win_hi})\n\n"
+            f"RAW ACTIVITY FEED:\n---\n{part_feed}\n---\n\n"
+            + (f"CALENDAR CONTEXT ({len(meeting_lines)} scheduled meetings) -- "
+               "hints for ensuring digest coverage and SUGGESTING a ticket only "
+               "where the activity feed shows the work really happened; not proof "
+               "of attendance or billable work on their own:\n"
+               + "\n".join(meeting_lines) + "\n\n" if meeting_lines else "")
+            + (f"TIME ALREADY LOGGED ({len(covered_lines)} windows) -- the "
+               "technician has already entered time covering these ranges. "
+               "Still produce digest entries for them, but do NOT produce any "
+               "draft or unmatched item overlapping them:\n"
+               + "\n".join(covered_lines) + "\n\n" if covered_lines else "")
+            + f"OPEN TICKETS ({len(ticket_lines)}):\n" + "\n".join(ticket_lines)
+            + f"\n\nAll time_ranges must fall within {win_lo}-{win_hi}. "
+            "Produce the JSON described in the system prompt."
+        )
+        return generate(
+            system_prompt=prompts.get("combined"), user_prompt=user_prompt,
+            model=_planner_model(cfg),
+            max_tokens=16000, schema=CombinedResponse)
+
+    # A busy day does not fit in one answer. Past COMBINED_SPLIT_LINES of
+    # activity, work through the day in 2-hour parts and join the results.
+    parts = _split_feed(feed, since, until) if feed.count("\n") + 1 > COMBINED_SPLIT_LINES else []
+    if len(parts) > 1:
+        resp = CombinedResponse()
+        done = 0
+        for n, (lo, hi, part_feed) in enumerate(parts, 1):
+            print(f"[combined] part {n}/{len(parts)}: {lo:%H:%M}-{hi:%H:%M} ({part_feed.count(chr(10)) + 1} lines)")
+            r = _ask(lo, hi, part_feed)
+            resp.entries.extend(r.entries)
+            resp.drafts.extend(r.drafts)
+            resp.unmatched.extend(r.unmatched)
+            done += 1
+        resp.drafts = _join_across_parts(resp.drafts, [hi.strftime("%H:%M") for _, hi, _ in parts[:-1]])
+        print(f"[combined] built the day in {done} parts")
+    else:
+        resp = _ask(since, until, feed)
 
     # Persist the digest so the digest list + timeline still work.
     digest_mod.save_digest(target, resp.entries)
