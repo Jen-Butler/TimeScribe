@@ -580,11 +580,16 @@ FW_RULE = "TimeScribe Mobile"
 _fw_cache: dict = {"at": 0.0, "value": None, "running": False}
 
 
+def _fw_ports() -> list:
+    """Ports that must be open for what is currently switched on."""
+    from timescribe import peers
+    return ([port()] if enabled() else []) + (
+        [https_port()] if (enabled() or peers.sharing_enabled()) else [])
+
+
 def _fw_query() -> Optional[bool]:
     """True only if every port the listeners use is covered."""
-    from timescribe import peers
-    ports = ([port()] if enabled() else []) + (
-        [https_port()] if (enabled() or peers.sharing_enabled()) else [])
+    ports = _fw_ports()
     if not ports:
         return True
     results = [_fw_query_port(p) for p in ports]
@@ -651,13 +656,17 @@ def firewall_rule_exists(force: bool = False) -> Optional[bool]:
     import sys
     if not sys.platform.startswith("win"):
         return None
-    fresh = time.time() - _fw_cache["at"] < 300
+    want = tuple(_fw_ports())
+    # A cached answer only counts for the same set of ports: turning sharing
+    # or mobile access on changes what has to be open.
+    fresh = time.time() - _fw_cache["at"] < 300 and _fw_cache.get("ports") == want
     if (fresh and not force) or _fw_cache["running"]:
         return _fw_cache["value"] if fresh else None
 
     def _run():
         try:
             _fw_cache["value"] = _fw_query()
+            _fw_cache["ports"] = want
             _fw_cache["at"] = time.time()
         finally:
             _fw_cache["running"] = False
