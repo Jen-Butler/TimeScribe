@@ -1257,6 +1257,7 @@ def digest_rebuild(day: str = None):
         return {"ok": True, "count": len(entries), "entries": entries,
                 "drafts": drafts_built, "preserved_posted": len(posted)}
     except Exception as exc:
+        print(f"[digest] rebuild of {target} failed (the day's existing log and drafts were kept): {exc}")
         raise HTTPException(500, str(exc))
 
 

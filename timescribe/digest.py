@@ -167,7 +167,7 @@ def run_digest(target: Optional[date_cls] = None,
     )
 
     resp = generate(system_prompt=prompts.get("digest"), user_prompt=user_prompt,
-                    schema=EntriesResponse, max_tokens=8000)
+                    schema=EntriesResponse, max_tokens=16000)
     entries = [e.model_dump() for e in resp.entries]
 
     if full_day:

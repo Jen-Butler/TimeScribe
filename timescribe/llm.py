@@ -84,18 +84,34 @@ def _meter(provider: str, model: str, usage, in_key: str, out_key: str) -> None:
         print(f"[llm] metering skipped: {exc}")
 
 
+class Truncated(RuntimeError):
+    """The model stopped because it hit the output limit: the answer is cut
+    off mid-way and can never parse. Asking it to 'fix the JSON' at the same
+    limit just pays for the same cut-off again."""
+
+
+# Largest answer we will ask for when an answer is cut off.
+OUTPUT_CEILING = {"anthropic": 32000, "openai": 16000}
+
+
 def _call_anthropic(system_prompt, messages, model, temperature, max_tokens) -> str:
     from anthropic import Anthropic
     key = _api_key_for("anthropic")
     if not key:
         raise RuntimeError("No Anthropic API key available (personal or org).")
-    client = Anthropic(api_key=key)
-    resp = client.messages.create(
+    client = Anthropic(api_key=key, timeout=900.0)
+    # Streamed: a long answer (a whole busy day) can take minutes, and the
+    # SDK refuses large non-streamed requests.
+    with client.messages.stream(
         model=model, max_tokens=max_tokens, temperature=temperature,
         system=system_prompt, messages=messages,
-    )
+    ) as stream:
+        resp = stream.get_final_message()
     _meter("anthropic", model, getattr(resp, "usage", None), "input_tokens", "output_tokens")
-    return resp.content[0].text if resp.content else ""
+    text = "".join(getattr(b, "text", "") for b in (resp.content or []) if getattr(b, "type", "text") == "text")
+    if getattr(resp, "stop_reason", "") == "max_tokens":
+        raise Truncated(max_tokens)
+    return text
 
 
 def _call_openai(system_prompt, messages, model, temperature, max_tokens) -> str:
@@ -113,6 +129,8 @@ def _call_openai(system_prompt, messages, model, temperature, max_tokens) -> str
         messages=oai_messages,
     )
     _meter("openai", model, getattr(resp, "usage", None), "prompt_tokens", "completion_tokens")
+    if getattr(resp.choices[0], "finish_reason", "") == "length":
+        raise Truncated(max_tokens)
     return resp.choices[0].message.content or ""
 
 
@@ -151,9 +169,24 @@ def generate(*, system_prompt: str, user_prompt: str,
     messages = [{"role": "user", "content": user_prompt}]
 
     last_exc = None
-    for attempt in range(retries + 1):
+    ceiling = max(max_tokens, OUTPUT_CEILING.get(provider, 16000))
+    attempt = -1
+    while attempt < retries:
+        attempt += 1
         try:
-            text = call(system_prompt, messages, model, temperature, max_tokens)
+            try:
+                text = call(system_prompt, messages, model, temperature, max_tokens)
+            except Truncated:
+                if max_tokens >= ceiling:
+                    _mark_ai_ok(provider)
+                    raise RuntimeError(
+                        f"The AI's answer was cut off at the largest size ({ceiling} tokens). "
+                        "This day has too much activity to process in one go.")
+                print(f"[llm] answer cut off at {max_tokens} tokens; asking again with room for {min(max_tokens * 2, ceiling)}")
+                max_tokens = min(max_tokens * 2, ceiling)
+                messages = [{"role": "user", "content": user_prompt}]
+                attempt -= 1                      # a bigger limit is not a failed attempt
+                continue
             _mark_ai_ok(provider)
             if schema is None:
                 return text
@@ -167,6 +200,15 @@ def generate(*, system_prompt: str, user_prompt: str,
                         f"JSON only, no preamble."})
                     continue
                 raise RuntimeError(f"Schema validation failed after retries: {ve}")
+        except RuntimeError as exc:
+            if "cut off at the largest size" in str(exc):
+                raise
+            last_exc = exc
+            msg = str(exc).lower()
+            if attempt < retries:
+                time.sleep(2)
+                continue
+            break
         except Exception as exc:
             last_exc = exc
             msg = str(exc).lower()

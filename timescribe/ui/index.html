@@ -1662,7 +1662,13 @@ $('btnRebuild').onclick = async () => {
   $('btnRebuild').disabled = true;
   $('btnRebuild').textContent = 'Rebuilding…';
   try { await purgeAndRunDigest(); }
-  catch (e) { setMsg('Purge & run digest failed: ' + e.message, false); }
+  catch (e) {
+    // "Failed to fetch" = the browser lost the connection while waiting, not a
+    // failed rebuild: the PC keeps working on it and the result is saved.
+    if (/failed to fetch|networkerror|load failed/i.test(e.message || ''))
+      setMsg('Lost the connection while the rebuild was running. It carries on in the background; press Refresh in a few minutes, and check Settings › System › Logs if nothing changes.', false);
+    else setMsg('Purge & run digest failed: ' + e.message, false);
+  }
   finally { $('btnRebuild').disabled = false; $('btnRebuild').textContent = 'Purge & run digest'; }
 };
 

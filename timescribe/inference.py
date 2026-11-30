@@ -366,7 +366,7 @@ def build_combined(adapter, target: Optional[date_cls] = None,
     resp = generate(
         system_prompt=prompts.get("combined"), user_prompt=user_prompt,
         model=_planner_model(cfg),
-        max_tokens=8000, schema=CombinedResponse)
+        max_tokens=16000, schema=CombinedResponse)
 
     # Persist the digest so the digest list + timeline still work.
     digest_mod.save_digest(target, resp.entries)
@@ -488,7 +488,7 @@ def generate_drafts(adapter, target: Optional[date_cls] = None) -> dict:
         system_prompt=prompts.get("ticket_match"),
         user_prompt=user_prompt,
         model=_planner_model(cfg),
-        max_tokens=8000,
+        max_tokens=16000,
     schema=InferenceResponse)
 
     # Build ticket lookup for display enrichment
