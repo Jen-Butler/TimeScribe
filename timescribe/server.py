@@ -425,6 +425,7 @@ def peers_link(body: _PeerLink):
     try:
         p = _peers.link(body.address, body.code)
     except (RuntimeError, ValueError) as exc:
+        print(f"[peers] link to {body.address[:60]!r} failed: {exc}")
         raise HTTPException(400, str(exc))
     return {"ok": True, "name": p["name"]}
 
